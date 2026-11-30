@@ -263,11 +263,15 @@ acting, and make killed checks visible. Follow
 
 ## Errata and deviations record
 
-Open a findings ledger when the sources are pinned, and record each candidate
-source error with its pinned location, quoted text, evidence, and status. Keep
+Open a findings ledger and a deviations ledger when the sources are pinned.
+Record each candidate source error with its pinned location, quoted text,
+evidence, and status, and each deliberate difference (statement, proof route,
+reading of undetermined text) with its location and the author ruling or
+reading; proof-route changes need an author ruling before work depends on them
+(template: [`assets/DEVIATIONS.template.md`](assets/DEVIATIONS.template.md)). Keep
 the Lean theorems that refute a printed claim or prove its correction as
 release evidence. Before release, write `docs/ERRATA-AND-DEVIATIONS.md` and a
-README section from the ledger. Have each erratum checked against the pinned
+README section from the two ledgers. Have each erratum checked against the pinned
 PDF by its writer and then by an independent refute-first verifier. Repairs of
 the project's own statements are not errata. Follow
 [`references/errata-and-deviations.md`](references/errata-and-deviations.md).
