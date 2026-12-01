@@ -122,7 +122,7 @@ tasks and audited results.
 
 ## Suggested workflow for a larger formalization
 
-Use a capable reasoning model as the orchestrator. Fable 5.1 or Opus 5.5 are
+Use a capable reasoning model as the orchestrator. Fable 5.2 or Opus 5.5 are
 suggested Claude Code starting points for interpreting sources, designing
 declarations, and reviewing mathematical arguments. Choose worker models to
 match their tasks and your repository's model and resource policy. These are
@@ -145,7 +145,7 @@ tmux new-session -s lean-formalization
 Inside that session, launch Claude Code with one of these model choices:
 
 ```bash
-claude --model claude-fable-5-1 --effort high
+claude --model claude-fable-5-2 --effort high
 # Alternatively: claude --model claude-opus-5-5 --effort high
 ```
 
@@ -180,7 +180,7 @@ topology separate from evidence that Lean results are proved.
 Use Claude Code's native subagents for bounded Mathlib searches, proof tasks,
 and independent audits. Start with a small number of concurrent workers.
 Specify each worker's model explicitly: Sonnet is a starting point for routine
-searches and straightforward proof tasks; use Fable 5.1 or Opus 5.5 for difficult
+searches and straightforward proof tasks; use Fable 5.2 or Opus 5.5 for difficult
 mathematical reasoning and statement audits, subject to repository policy.
 Give every worker the relevant skill instructions, exact target and source,
 allowed dependencies, owned files, validation command, and stop condition.
@@ -213,7 +213,7 @@ Claude Code's experimental **agent teams** support tmux split panes. Inside
 the tmux session, an optional launch is:
 
 ```bash
-CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 claude --model claude-fable-5-1 --effort high --teammate-mode tmux
+CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 claude --model claude-fable-5-2 --effort high --teammate-mode auto
 ```
 
 Ask explicitly for a team with bounded roles, owned files, and independent
