@@ -182,7 +182,7 @@ def apply(p):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], epilog=__doc__.split("\n\n", 1)[1],
+    ap = argparse.ArgumentParser(allow_abbrev=False, description=__doc__.split("\n\n")[0], epilog=__doc__.split("\n\n", 1)[1],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cache-dir", default=os.environ.get("LAKE_CACHE_DIR"), help="default: $LAKE_CACHE_DIR")
     ap.add_argument("--package", required=True, help="outputs scope to clean, e.g. my_package")

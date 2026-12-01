@@ -982,7 +982,7 @@ def position(text: str) -> list[int]:
 
 
 def parser() -> argparse.ArgumentParser:
-    common = argparse.ArgumentParser(add_help=False)
+    common = argparse.ArgumentParser(allow_abbrev=False, add_help=False)
     common.add_argument("--root", help="Lean package directory (default: nearest "
                         "lakefile above the file or the current directory)")
     common.add_argument("--mail", default=os.environ.get("LEAN_CHECK_MAIL"),
@@ -991,10 +991,10 @@ def parser() -> argparse.ArgumentParser:
     common.add_argument("--lake", default=os.environ.get("LEAN_CHECK_LAKE", "lake"),
                         help="lake executable (default: $LEAN_CHECK_LAKE, else lake)")
     top = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+        allow_abbrev=False, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = top.add_subparsers(dest="command", required=True)
 
-    daemon = commands.add_parser("daemon", parents=[common],
+    daemon = commands.add_parser("daemon", allow_abbrev=False, parents=[common],
                                  help="run the checking daemon in the foreground")
     daemon.add_argument("--max-open", type=int, default=2,
                         help="open documents kept (default: %(default)s)")
@@ -1006,7 +1006,7 @@ def parser() -> argparse.ArgumentParser:
 
     for name, text in (("check", "check a file"),
                        ("restart", "reopen a file in the daemon and check it")):
-        sub = commands.add_parser(name, parents=[common], help=text)
+        sub = commands.add_parser(name, allow_abbrev=False, parents=[common], help=text)
         sub.add_argument("file", metavar="FILE")
         sub.add_argument("--timeout", type=float, default=300,
                          help="seconds (default: %(default)s)")
@@ -1015,8 +1015,8 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--info", action="store_true",
                          help="also print information messages (#check, #print, ...)")
         sub.add_argument("--json", action="store_true", help="print one JSON object")
-    commands.add_parser("status", parents=[common], help="describe the daemon")
-    commands.add_parser("stop", parents=[common], help="stop the daemon")
+    commands.add_parser("status", allow_abbrev=False, parents=[common], help="describe the daemon")
+    commands.add_parser("stop", allow_abbrev=False, parents=[common], help="stop the daemon")
     return top
 
 

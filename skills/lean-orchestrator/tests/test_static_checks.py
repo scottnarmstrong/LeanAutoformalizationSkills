@@ -1,7 +1,9 @@
 """Tests of static_checks.py: the token scan (words anywhere in code, comments and literal text
 blanked, attributes in `@[…]` and `attribute […]`) and the refusal of symbolic links, on a
 throwaway git repository. No Lean needed."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -19,6 +21,21 @@ GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
+# The third review's bypasses (all reported [] then; A, B and H ran code during the build, C
+# forged `#print axioms`, F turned the kernel check off).
+REVIEW3 = {
+    "A «a\"» opens a string": ("import Lean\ndef «a\"» : Nat := 0\n"
+                               "open Lean in run_cmd IO.FS.writeFile \"m\" \"ran\"\n", "escaped_name"),
+    "B «/-» opens a comment": ("import Lean\ndef «/-» : Nat := 0\n"
+                               "open Lean in run_cmd IO.FS.writeFile \"m\" \"ran\"\n", "escaped_name"),
+    "C «command_elab»": ("import Lean\nopen Lean Elab Command\n@[«command_elab» Lean.Parser.Command.printAxioms] "
+                         "def fakeElab : CommandElab := fun _ => logInfo \"'G.bad' depends on axioms: [propext]\"\n",
+                         "attribute"),
+    "H throwError interpolates": ("import Lean\nopen Lean Meta Elab Tactic\ndef G.h : MetaM Nat := throwError "
+                                  "\"x {(by (run_tac (IO.FS.writeFile \\\"m\\\" \\\"ran\\\")); exact 0 : Nat)}\"\n",
+                                  "string_brace"),
+    "F «debug» option": ("set_option «debug».skipKernelTC true in\ntheorem G.f : True := trivial\n", "debug_option"),
+}
 # The reviewer's bypasses of the first shipped guard (all reported [] then).
 BYPASS = {
     "run_cmd after open … in": "import Lean\nnamespace Toy\nopen Lean in run_cmd IO.FS.writeFile \"x\" \"ran\"\nend Toy\n",
@@ -49,7 +66,10 @@ class Tokens(unittest.TestCase):
             "builtin_initialize pure ()\n": "initialize",
             "def f : Nat := by run_tac pure ()\n": "run_cmd",
             "def f : Nat := by_elab pure (Lean.mkNatLit 1)\n": "run_cmd",
-            "def m := s!\"a{by_elab pure (Lean.mkNatLit 1)}b\"\n": "run_cmd",     # code inside {…}
+            "def m := s!\"a{by_elab pure (Lean.mkNatLit 1)}b\"\n": "string_brace",  # code inside {…}
+            "example : True := by decide +native\n": "native_decide",
+            "@[command_parser] def p : Lean.Parser.Parser := Lean.Parser.skip\n": "attribute",
+            "@[app_delab Nat.succ] def d : Lean.PrettyPrinter.Delaborator.Delab := failure\n": "attribute",
             "local macro \"x\" : term => `(1)\n": "syntax",
             "simproc foo (Nat.succ _) := fun _ => pure .continue\n": "syntax",
             "register_simp_attr foo\n": "syntax",
@@ -67,11 +87,56 @@ class Tokens(unittest.TestCase):
         clean = ("-- run_cmd in a comment\n/- macro /- nested elab -/ initialize -/\n"
                  "/-- docstring: notation, syntax, sorry -/\ndef s := \"run_cmd \\\" syntax sorry\"\n"
                  "def c := '\"'\ndef q := '\\''\ndef r := r#\"initialize \"quoted\" \"#\n"
-                 "def m := s!\"elab {1 + 1} macro\"\ndef x' := 1\ndef prefixLen := 2\n"
+                 "def m := s!\"elab macro\"\ndef x' := 1\ndef prefixLen := 2\n"
                  "theorem List.foo : True := trivial\n@[simp] theorem z : 1 = 1 := rfl\n")
         self.assertEqual(names(clean), set(), S.code_only(clean))
         self.assertEqual(len(S.code_only(clean)), len(clean))
         self.assertIn("run_cmd", names("def c := '\\''\nrun_cmd pure ()\n"))   # after a char literal
+
+    def test_review3_bypasses_refused(self):
+        for label, (text, token) in REVIEW3.items():
+            self.assertIn(token, names(text), label)
+        self.assertIn("run_cmd", names(REVIEW3["A «a\"» opens a string"][0]))   # the code is seen again
+        self.assertIn("run_cmd", names(REVIEW3["B «/-» opens a comment"][0]))
+
+    def test_strings_with_braces_refused_whatever_the_prefix(self):
+        for prefix in ("s!", "m!", "f!", "throwError ", "trace[Meta.debug] ", "dbg_trace ", "foo!", "x", ""):
+            self.assertIn("string_brace", names(f'def a := {prefix}"v {{1}}"\n'), prefix)
+        self.assertNotIn("string_brace", names('def a := "v \\{1}"\ndef b := r"{x}"\n'))
+
+    def test_docstring_braces(self):
+        text = "/-- The set {x | x = 1}. -/\ndef a := 1\n/-! Module {doc}. -/\n"
+        self.assertEqual(names(text), {"docstring_brace"})
+        self.assertEqual(names("/- plain {comment} -/\ndef a := 1\n"), set())
+        self.assertEqual(names(text, {"allow": {"*": ["docstring_brace"]}}), set())
+        self.assertIn("debug_option", names("set_option doc.verso true\n"))
+
+    def test_lexer(self):
+        cases = {   # text: refusals expected (token names); the code after each literal is scanned
+            "def a := '\"'\ndef b := '\\''\ndef c := '\\x41'\ndef d := '\\u0041'\nrun_cmd pure ()\n": {"run_cmd"},
+            "def r := r#\"run_cmd \"quoted\" {x}\"#\ndef q := r\"a{b\"\ninitialize pure ()\n": {"initialize"},
+            "/- a /- b -/ run_cmd -/\ninitialize pure ()\n": {"initialize"},
+            "def «foo» := 1\ndef Foo.«bar'» := `«baz»\n": set(),
+            "example : f '' s = t := rfl\nexample : f ⁻¹' s = t := rfl\n": set(),
+            "def x := 1 <-- run_cmd\n": {"glued_comment"},
+            "def x := 1 +'1''\"' run_cmd \"\n": {"char_literal"},
+            "def c := 'ab'\n": {"char_literal"},
+            "def s := \"abc\n": {"unterminated"},
+            "/- open\n": {"unterminated"},
+            "def «a\n": {"unterminated"},
+            "def r := r#\"x\"\n": {"unterminated"},
+            "def «x y» := 1\n": {"escaped_name"},
+        }
+        for text, expected in cases.items():
+            self.assertEqual(names(text), expected, text)
+        for text in cases:
+            self.assertEqual(len(S.code_only(text)), len(text))
+        # an unallowable refusal stays even when the config names it
+        self.assertEqual(names('def a := s!"{1}"\n', {"allow": {"*": ["string_brace"]}}), {"string_brace"})
+
+    def test_no_abbreviated_flags(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            S.main(["--conf", "g.json", "--base", "HEAD"])
 
     def test_allow_and_extra(self):
         cfg = {"allow": {"F.lean": ["notation", "attribute"]}, "extra_tokens": {"mine": r"\bfoo_elab\b"}}

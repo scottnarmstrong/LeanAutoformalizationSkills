@@ -155,7 +155,7 @@ def render(s, title):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], epilog=__doc__.split("\n\n", 1)[1],
+    p = argparse.ArgumentParser(allow_abbrev=False, description=__doc__.split("\n\n")[0], epilog=__doc__.split("\n\n", 1)[1],
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--gate-dir", default=os.environ.get("LEAN_GATE_DIR"), help="default: $LEAN_GATE_DIR")
     p.add_argument("--since", help="window length, e.g. 2h, 24h, 7d")

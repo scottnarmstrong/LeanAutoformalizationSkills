@@ -1,5 +1,5 @@
 {
-  "_comment": "Configuration of scripts/static_checks.py; copy to the package (a protected path, e.g. scripts/guards/guards.json). It is read from the trusted base commit. allow: glob -> token names exempted there; extra_tokens: name -> regex.",
+  "_comment": "Configuration of scripts/static_checks.py; copy to the package (a protected path, e.g. scripts/guards/guards.json). It is read from the trusted base commit. allow: glob -> token names exempted there (of the lexer refusals only docstring_brace can be lifted, e.g. {\"*\": [\"docstring_brace\"]}, and only while doc.verso is off for the package); extra_tokens: name -> regex. The guard is a lint, not a security boundary.",
   "library_dirs": ["MyLibrary"],
   "manifest": "frozen-anchors.json",
   "allow": {"MyLibrary/Notation.lean": ["notation"]},

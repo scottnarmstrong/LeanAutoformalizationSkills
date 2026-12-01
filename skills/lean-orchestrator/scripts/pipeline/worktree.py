@@ -266,16 +266,16 @@ def load_config(args: argparse.Namespace) -> Config:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_config_argument(ap)
     sub = ap.add_subparsers(dest="command", required=True)
-    p = sub.add_parser("new", help="create a worktree")
+    p = sub.add_parser("new", allow_abbrev=False, help="create a worktree")
     p.add_argument("name")
     p.add_argument("--base", help="start point (default: the campaign branch)")
-    p = sub.add_parser("sync", help="merge the campaign branch into an idle worktree")
+    p = sub.add_parser("sync", allow_abbrev=False, help="merge the campaign branch into an idle worktree")
     p.add_argument("name")
     p.add_argument("--owned", action="append", default=[], help="uncommitted changes allowed under this path")
-    p = sub.add_parser("remove", help="delete a worktree and its branch")
+    p = sub.add_parser("remove", allow_abbrev=False, help="delete a worktree and its branch")
     p.add_argument("name")
     p.add_argument("--force", action="store_true", help="discard unlanded and uncommitted work")
     args = ap.parse_args(argv)

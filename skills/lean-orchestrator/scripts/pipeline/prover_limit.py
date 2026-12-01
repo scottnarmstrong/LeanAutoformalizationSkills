@@ -35,7 +35,7 @@ def limit(cfg: dict, report: dict | None, load_per_core: float) -> int:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(allow_abbrev=False, description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", required=True)
     ap.add_argument("--report", default="-", help="compile_report.py --json output (default: stdin)")
     ap.add_argument("--load", type=float, help="load per core (default: measured)")

@@ -486,18 +486,18 @@ def cmd_status(a):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
+    p = argparse.ArgumentParser(allow_abbrev=False, description=__doc__.split("\n\n")[0],
                                 epilog="See the module docstring for settings.")
     sub = p.add_subparsers(dest="cmd", required=True)
-    i = sub.add_parser("install", help="install the wrapper as bin/lean")
+    i = sub.add_parser("install", allow_abbrev=False, help="install the wrapper as bin/lean")
     i.add_argument("--toolchain", required=True)
     i.add_argument("--gate-dir", help="default LEAN_GATE_DIR baked into the wrapper")
-    u = sub.add_parser("uninstall", help="restore the plain wrapper")
+    u = sub.add_parser("uninstall", allow_abbrev=False, help="restore the plain wrapper")
     u.add_argument("--toolchain", required=True)
-    s = sub.add_parser("status", help="show running and waiting compiles")
+    s = sub.add_parser("status", allow_abbrev=False, help="show running and waiting compiles")
     s.add_argument("--gate-dir")
     s.add_argument("--json", action="store_true")
-    r = sub.add_parser("run", help="gate one lean invocation (used by the wrapper)")
+    r = sub.add_parser("run", allow_abbrev=False, help="gate one lean invocation (used by the wrapper)")
     r.add_argument("--real", help="real lean binary (or env LEAN_GATE_REAL)")
     r.add_argument("args", nargs=argparse.REMAINDER)
     a = p.parse_args(argv)
