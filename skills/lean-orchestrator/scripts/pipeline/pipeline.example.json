@@ -1,0 +1,20 @@
+{
+  "_comment": "Copy and edit. $VARS are expanded; relative paths are relative to this file. static_cmd gets --base REF appended and axiom_cmd --changed REF, unless they contain {base} or {modules}; hq_cmd may exit 3 (nothing changed) and must not commit.",
+  "repo": "$CAMPAIGN_HOME/repo",
+  "branch": "lean-campaign",
+  "remote": "origin",
+  "package_dir": "lean",
+  "library": "MyLibrary",
+  "integration_worktree": "$CAMPAIGN_HOME/wt/_integration",
+  "worktree_root": "$CAMPAIGN_HOME/wt",
+  "queue_dir": "$CAMPAIGN_HOME/queue",
+  "packages_dir": "$CAMPAIGN_HOME/deps",
+  "static_cmd": ["bash", "scripts/guards/static_checks.sh"],
+  "axiom_cmd": ["python3", "scripts/guards/axiom_check.py"],
+  "hq_cmd": null,
+  "build_threads": 4,
+  "push": false,
+  "non_lean_globs": ["*.md", "docs/*", "lean/ledger/*"],
+  "protected_globs": ["AGENTS.md"],
+  "coauthor": {"default": ""}
+}

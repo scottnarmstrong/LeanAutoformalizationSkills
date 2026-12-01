@@ -8,9 +8,10 @@ that the orchestrator manages.
 
 ## Why per-agent limits are not enough
 
-- **Lake has no job limit.** Each `lake build` starts about one compiler per
-  core. "One build per agent" still means five agents start about five times
-  the core count, for example 40 compilers on 8 cores.
+- **Lake limits one build, not the machine.** Each `lake build` starts about
+  one compiler per core unless `LEAN_NUM_THREADS` is set (Lake obeys it).
+  "One build per agent" still means five agents start about five times the
+  core count, for example 40 compilers on 8 cores.
 - **Each compiler can use 1–2 GB of memory.** Thirty compiles need more memory
   than most machines have.
 - **Duplicate recompilation is the real multiplier.** A fresh worktree
@@ -35,6 +36,13 @@ Count compiles started by other projects or sessions separately. The gate
 below does not limit them, but they use the same cores.
 
 ## 1. A machine-wide compile gate
+
+For a campaign with many provers, use the logging gate and the measured prover
+count of [`build-and-landing-pipeline.md`](build-and-landing-pipeline.md); a
+private copy of the toolchain (own `lake`, gated `lean`, symlinks for the
+rest) gives a campaign its own gate without touching a shared one. Checks
+through a warm Lean server bypass any gate: bound them by open files and
+memory per worktree. The minimal gate:
 
 Limit the total number of compiles, not the number per agent. The bundled
 [`../assets/lean-compile-gate.sh`](../assets/lean-compile-gate.sh) replaces
