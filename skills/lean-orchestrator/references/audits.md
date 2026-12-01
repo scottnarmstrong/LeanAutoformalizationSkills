@@ -78,22 +78,44 @@ the Lake configuration of the checked tree: a `require` added to
 `lakefile.toml`, a path dependency inside the tree under an unchanged
 `lakefile.lean`, and a `lean-toolchain` naming a directory of the candidate's
 own tools each ran candidate code when the checker called `lake` or `elan`
-there, and that code patched the checker's driver. Now nothing runs in the
-checked tree until its four Lake/elan files equal the trusted base's byte for
-byte and every dependency directory is the base's (all others are listed and
-refused); `lean` and `lake` are the base's, by absolute path; the driver lies
-outside every checked tree and is checked by hash before each run. The same
-review desynchronised the static guard's scanner with escaped names
-(`«a"»`, `«/-»`), hid an attribute as `«command_elab»` and code in a
-`throwError "…{…}"` string; the guard now refuses whatever its lexer could read
-differently from Lean.
+there, and that code patched the checker's driver. So no tool runs until the
+checked tree's four Lake/elan files equal the trusted base's byte for byte and
+every dependency directory is the base's (all others are listed and refused);
+`lean` and `lake` are the base's, by absolute path; the driver lies outside
+every checked tree and is checked by hash before each run. The same review
+desynchronised the static guard's scanner with escaped names (`«a"»`, `«/-»`),
+hid an attribute as `«command_elab»` and code in a `throwError "…{…}"`
+string; the guard now refuses whatever its lexer could read differently from
+Lean. A fourth review forged a PASS again: a FIFO in place of a dependency's
+`lakefile.lean` was skipped by the comparison, and a process outside the
+checker wrote a Lake configuration into it when Lake opened it; without a
+FIFO the same process could swap a file between the comparison and Lake's
+read. Now a FIFO, socket or device anywhere in the Lake files or the
+dependency trees is refused, each Lake file is read once, and Lake runs in a
+private staged copy holding the compared bytes and the base's own dependency
+directories, so nothing written into the checked tree after the comparison is
+run. The checkers still read the checked tree's sources and `.olean` files
+while they run, so they require that nothing writes to the checked tree or its
+dependencies during the check: check a quiescent checkout (a fresh checkout of
+the packet's tip, or a worktree whose job has ended with every process gone),
+never the prover's own worktree while its job runs. The same review ran code
+during `lake build` through a `@[formatter]` declaration the guard accepted;
+the guard now accepts only an allow-list of plain attributes.
 
 The principle, written into the scripts: the static guard is a lint, not a
-security boundary. `stmt_check` and `axiom_check` are sound only on a tree
-built by the trusted base's Lean with a trusted Lake configuration, and they
-trust the `.olean` files they load. Credit rests on the clean rebuild in a
-fresh clone with the base's toolchain, its kernel replay and its axiom scan;
-nothing else is evidence. Ship every
+security boundary, so packet code may run during any build, the nightly clean
+rebuild included. `stmt_check` and `axiom_check` are sound only on a quiescent
+tree built by the trusted base's Lean with a trusted Lake configuration, and
+they trust the `.olean` files they load. The kernel replay accepts `sorry`
+(`sorryAx` is an axiom), so the axiom scan is the only gate against it. Credit
+rests on the clean rebuild in a fresh clone with the base's toolchain, its
+kernel replay and its axiom scan, the replay and the scan isolated from the
+build: build in a sandbox (own user or container, no network), start the
+replay only after every process of the build is gone, and run the replay and
+the scan as another user with read-only access to the build output, the
+checkers, toolchain and results not writable by the build's user. Where a
+campaign cannot provide that isolation, its credit claims say that they
+assume no packet code ran during the rebuild. Nothing else is evidence. Ship every
 checker with its negative tests and rerun them after each change. Every
 recorded hash needs a script that recomputes it, or nobody can check it.
 
@@ -120,8 +142,9 @@ it; reading the computed status before publishing caught it.
 A source node is credited only when a landed theorem with the exact statement
 (checker MATCH) has passed an independent audit, its premises are proved, and
 it is in a commit that passed the nightly clean rebuild in a fresh clone (or
-the pre-seal replay) with its kernel replay and axiom scan; a landing alone is
-not evidence.
+the pre-seal replay) with its kernel replay and axiom scan, isolated from the
+build as above (or, without that isolation, credited on the stated assumption
+that no packet code ran during the rebuild); a landing alone is not evidence.
 Conditional helpers are never credited as source nodes. A credited draft whose
 text changes after its audit loses the credit until re-audited (pin the
 audited text by hash).

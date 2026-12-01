@@ -49,7 +49,14 @@ the comparison of the Lake configuration and dependency directories with the
 trusted base before any tool runs in a checked tree, the base's `lean` and
 `lake` by absolute path, the driver's hash check, a guard lexer that refuses
 what it could read differently from Lean, and the statement that the guard
-is a lint and credit rests on the clean rebuild. Each script is
+is a lint and credit rests on the clean rebuild. A fourth review led to the
+refusal of FIFOs, sockets and devices in the Lake files and dependency trees,
+Lake run in a private staged copy of the compared files, the driver given to
+Lean on standard input, the quiescence condition for checked trees, the
+isolation of the nightly's replay and axiom scan from its build (or credit
+qualified by the assumption that no packet code ran), replace refs ignored by
+every git call, and an allow-list of plain attributes in the static guards.
+Each script is
 configured by arguments or a JSON file and ships with tests that run on toy
 Lake packages.
 

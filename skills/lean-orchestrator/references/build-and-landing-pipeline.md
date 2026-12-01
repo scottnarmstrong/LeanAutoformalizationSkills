@@ -77,8 +77,10 @@ and first) into a candidate in the integration worktree, then:
    to change what the checkers read (`sorry`, `axiom`, `native_decide`,
    `unsafe`, `implemented_by`, `extern`, `initialize`, `run_cmd`, `#eval`,
    `debug.` options, new syntax, macros, elaborators and notation outside an
-   allow-list, the attributes that install code, in `@[…]` and in
-   `attribute […]`), and they refuse rather than guess wherever their lexer
+   allow-list, and in `@[…]` and `attribute […]` every attribute outside an
+   allow-list of plain ones such as `simp`, `instance` or `to_additive`, so
+   `formatter`, `parenthesizer`, elaborators and any unknown attribute), and
+   they refuse rather than guess wherever their lexer
    could read the file differently from Lean (a string or docstring holding
    `{`, an escaped name `«…»` that is not an ordinary identifier, an escaped
    attribute or option name, an ambiguous character literal). A list of words
@@ -88,10 +90,12 @@ and first) into a candidate in the integration worktree, then:
    queue;
 2. `lake build` of the changed modules and their dependents only;
 3. zero warnings (warnings of cached modules are read from their trace);
-4. axiom scan of the changed modules (`axiom_check.py --trusted-rev {base}`:
-   before any tool runs in the tree, the four Lake/elan files must equal the
-   trusted commit's and every dependency directory must lie outside the tree;
-   the toolchain's own `lean` and `lake` are used by absolute path; then
+4. axiom scan of the changed modules (`axiom_check.py --toolchain DIR
+   --trusted-rev {base}`: before any tool runs, the four Lake/elan files must
+   be regular files equal to the trusted commit's (read with replace refs
+   ignored) and every dependency directory must lie outside the tree; the
+   toolchain's own `lean` and `lake` are used by absolute path, in a private
+   staged copy of the package holding the compared files; then
    `lake build --no-build`, so a stale `.olean` is an error, then Lean's
    `collectAxioms` in a separate process that loads the environment and runs
    none of the packet's code; never `#print axioms` in a file that imports the
@@ -112,10 +116,16 @@ code being built, which runs with the rights of the process that builds it.
 Run the integrator, the nightly and the approvals as a user the provers cannot
 impersonate; keep `queue_dir`, `approvals_dir` and the integration worktree out
 of their writable roots, and let them submit through a wrapper that runs
-`submit` as that user. Credit and seals rest only on the nightly (or pre-seal)
-clean rebuild in a fresh clone with a private empty cache and no shared state,
-its kernel replay and its axiom scan: a theorem is credited only once it is in
-a commit that passed them.
+`submit` as that user. All git calls of the pipeline and the checkers ignore
+replace refs (`GIT_NO_REPLACE_OBJECTS=1`): every worktree can write
+`refs/replace/`, which would make a verified commit id name other files.
+Credit and seals rest only on the nightly (or pre-seal) clean rebuild in a
+fresh clone with a private empty cache and no shared state, its kernel replay
+and its axiom scan, with the replay and the scan isolated from the build (see
+**Nightly** below): a theorem is credited only once it is in a commit that
+passed them. Packet code may run during that rebuild too, and the axiom scan
+is the only gate against `sorry`; where the isolation is missing, every credit
+claim says that it assumes no packet code ran during the rebuild.
 
 **Single writer.** Only the integrator writes the campaign branch; the
 orchestrator works in its own worktree, not in the main clone (edits there
@@ -205,13 +215,26 @@ the tree it checks is refused. Only `guards.json` lives in the package, at a
 protected path such as `scripts/guards/guards.json`.
 
 1. Prebuild dependencies once into a read-only directory; private toolchain copy
-   with the gate; shared cache directory; `pipeline.json`; the integrator's
-   user, owning the queue, the approvals and the integration worktree.
+   with the gate, and `$CAMPAIGN_HOME/toolchain` naming the trusted toolchain
+   directory for `axiom_cmd --toolchain`; shared cache directory;
+   `pipeline.json`; the integrator's user, owning the queue, the approvals and
+   the integration worktree.
 2. Bootstrap commit by the orchestrator (`guards.json`, manifest once
    statements are frozen); after it, the integrator only.
-3. One prover launch tested end to end on a trivial packet before launching
+3. Docstrings with braces (`{x | …}`): the guard's `docstring_brace` refuses
+   them (with `doc.verso`, braces in a docstring elaborate code), about 3,100
+   times on one campaign's repository. Lift it in `guards.json`
+   (`"allow": {"*": ["docstring_brace"]}`, or narrower globs) only under two
+   conditions, both kept for the whole campaign: `debug_option` is not lifted
+   on the same paths (it refuses `set_option doc.verso`), and the package's
+   `leanOptions` (in the protected lakefile) do not set `doc.verso`. Attributes
+   of the project's dependencies that the guard does not know go into
+   `extra_attributes`, each reviewed: only an attribute whose handler runs no
+   code at build time.
+4. One prover launch tested end to end on a trivial packet before launching
    many.
-4. Nightly job with its watchdog; alert files; page refresh on a timer.
+5. Nightly job, isolated as below, with its watchdog; alert files; page
+   refresh on a timer.
 
 First hour (the test `tests/pipeline/test_first_hour.py` does steps 2, 3, 5
 and 6 on a toy package):
@@ -234,7 +257,13 @@ their contracts:
   provers, counted by exact session prefix, reach `prover_limit.py`; when the
   remaining quota of the account cannot finish the job; below the free-disk
   floor; when an owned path is owned by a running or queued packet; when a
-  named input has not landed. Writes an alert file on refusal.
+  named input has not landed. Writes an alert file on refusal. It runs
+  `stmt_check.py` or `axiom_check.py` on a packet only in a quiescent checkout:
+  a fresh checkout of the packet's tip that no prover can write, or the
+  worktree once its job has ended and every process of the job is gone (killing
+  by working directory is not enough: a daemon can change directory); never in
+  the prover's own worktree while its job runs. The checkers require that
+  nothing writes to the checked tree or its dependencies during the check.
 - **Runner.** Starts the engine in the worktree with subagents disabled, a
   read-only home, writable roots limited to the worktree, the cache and the
   check mailbox; on exit kills every process whose working directory is the
@@ -245,7 +274,23 @@ their contracts:
   toolchain, kernel replay, axiom scan of every module
   (`axiom_check.py --production-root-is-trusted-base`: the clone is the
   reviewed commit); writes commit, time, result and module count; a
-  watchdog alerts when the last pass is older than a day. Any nonzero exit of
+  watchdog alerts when the last pass is older than a day. Packet code may run
+  during the build (the guard is a lint), with the rights of the user that
+  builds; the kernel replay accepts `sorry` (`sorryAx` is an axiom), so the
+  axiom scan is the only gate against it, and code from the build could
+  rewrite the scan or its answer (a fourth review did: a `@[formatter]`
+  declaration, then accepted by the guard, started a process during `lake
+  build` that patched the scan's driver, and the scan passed
+  `theorem bad : 1 = 2 := sorry`). So isolate the replay and the scan from the
+  build: (a) build in a sandbox, its own user or container, no network, write
+  access only to the clone and its cache; (b) start the replay only after every
+  process of the build is gone (tear the container down, or kill every process
+  of the build user and check that none is left); (c) run the replay and the
+  scan as another user, or in a fresh sandbox, with read-only access to the
+  build output and a private `TMPDIR`; the checkers, the toolchain and the
+  results directory must not be writable by the build's user. A campaign that
+  cannot provide this states on every credit claim (project page, ledger,
+  release) that credit assumes no packet code ran during the rebuild. Any nonzero exit of
   `axiom_check.py` fails the nightly with an alert, never a skip: exit 1 is an
   axiom outside the allowed three, exit 2 a tool error (stale build, unknown
   module, or two modules that declare the same constant, which the message
