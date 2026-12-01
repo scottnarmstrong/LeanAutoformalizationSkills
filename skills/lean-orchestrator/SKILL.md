@@ -286,8 +286,10 @@ copy-on-write builds, worker discipline).
   the checking tools themselves, with fixed verdict lines:
   [`references/audits.md`](references/audits.md). Compare proved theorems
   with their draft statements by expression and by the definitions they
-  reach, not by text, reading nothing the checked modules can print:
-  `scripts/stmt_check.py`, shipped with its negative tests. Reject a public
+  reach, not by text, reading nothing the checked modules can print, with
+  the draft elaborated in a built checkout of the trusted base
+  (`--draft-root`, required): `scripts/stmt_check.py`, shipped with its
+  negative tests. Reject a public
   name declared in two files at submission time:
   `scripts/check_duplicate_names.py`.
 - Put what is left first on the project page, compute every status, date

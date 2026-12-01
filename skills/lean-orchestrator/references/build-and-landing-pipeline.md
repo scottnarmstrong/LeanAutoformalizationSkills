@@ -74,15 +74,21 @@ and first) into a candidate in the integration worktree, then:
    trusted because their files are protected and their configuration and the
    frozen manifest are read from the trusted commit passed as `--base`; they
    refuse `sorry`, `axiom`, `native_decide`, `unsafe`, `implemented_by`,
-   `extern`, `initialize`, `run_cmd`, `#eval`, `debug.` options, and new
-   syntax, macros, elaborators and notation outside an allow-list, so that
-   no packet code runs at build time or changes what the checkers read;
+   `extern`, `initialize`, `run_cmd`, `#eval`, `debug.` options, new
+   syntax, macros, elaborators and notation outside an allow-list, and the
+   attributes that install code (in `@[…]` and in `attribute […]`), so that
+   no packet code runs at build time or changes what the checkers read. The
+   words are matched anywhere in the code with comments and literal text
+   blanked (`open Lean in run_cmd …` once passed a guard anchored at line
+   starts). They also refuse symbolic links among the changed paths, as
+   `land.py` does at submission and when loading the queue;
 2. `lake build` of the changed modules and their dependents only;
 3. zero warnings (warnings of cached modules are read from their trace);
-4. axiom scan of the changed modules (`axiom_check.py`: Lean's
+4. axiom scan of the changed modules (`axiom_check.py`: `lake build
+   --no-build` first, so a stale `.olean` is an error, then Lean's
    `collectAxioms` in a separate process that loads the environment and runs
    none of the packet's code; never `#print axioms` in a file that imports the
-   packet);
+   packet). The scan trusts the `.olean` files it loads;
 5. on any failure, drop the responsible packets and retry the rest;
 6. regenerate the project page, record the landing, fast-forward and push.
 
@@ -226,7 +232,12 @@ their contracts:
   same worktree is the one in [`packets.md`](packets.md).
 - **Nightly.** Fresh clone, private empty cache, full build, kernel replay,
   axiom scan of every module; writes commit, time, result and module count; a
-  watchdog alerts when the last pass is older than a day.
+  watchdog alerts when the last pass is older than a day. Any nonzero exit of
+  `axiom_check.py` fails the nightly with an alert, never a skip: exit 1 is an
+  axiom outside the allowed three, exit 2 a tool error (stale build, unknown
+  module, or two modules that declare the same constant, which the message
+  names: `modules A and B both declare C`). With `check_duplicate_names.py`
+  in the static guards the last should not occur on the campaign branch.
 - **Seal step.** Replays the frozen theorem's closure first; then replaces the
   body by `by exact Provider.export x y z` (checked by
   `check_frozen_anchors.py`), submits with `--policy`, and waits for the seal

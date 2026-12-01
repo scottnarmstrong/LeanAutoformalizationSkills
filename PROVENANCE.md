@@ -41,7 +41,10 @@ removed, this campaign's measured pipeline numbers are kept, dated, as one
 campaign's worked example, without project identifiers. An independent review
 of the first version led to the statement checker's comparison of definitions
 and its separate driver process, the approval files of the landing queue, and
-the shipped static guards and axiom scan. Each script is
+the shipped static guards and axiom scan. A second review led to the
+required trusted base for drafts (`--draft-root`), the driver's result on a
+pipe instead of a file, the stale-build check, word matching anywhere in the
+static guards, and the refusal of symbolic links. Each script is
 configured by arguments or a JSON file and ships with tests that run on toy
 Lake packages.
 

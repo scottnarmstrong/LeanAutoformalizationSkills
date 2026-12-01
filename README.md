@@ -299,7 +299,8 @@ check server for single files, and one landing queue with a single integrator
 that builds only what changed. The skill ships these scripts with tests, a
 statement checker that compares proved theorems with their drafts by
 expression and by the definitions they reach (with negative tests), static
-guards, an axiom scan that the checked code cannot forge, a duplicate-name
+guards, an axiom scan that runs none of the checked code (it trusts the
+`.olean` files it loads, so credit rests on a clean rebuild), a duplicate-name
 guard, and references on cutting packets, audits, and the project page.
 
 The dependency graph supplies the mathematical task structure. Separate Lean

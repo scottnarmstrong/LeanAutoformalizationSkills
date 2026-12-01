@@ -29,7 +29,10 @@ campaign:
 **Proof audits (after landing).** For each landed source theorem: the
 statement checker
 ([`../scripts/stmt_check.py`](../scripts/stmt_check.py)) against the draft
-elaborated in the trusted base revision (`--draft-root`); its MATCH means equal
+elaborated in a built checkout of the trusted base revision (`--draft-root`,
+required: compiling the draft runs the initializers, macros and elaborators of
+every module it imports, and a candidate's initializer once forged a PASS by
+rewriting the checker's result file); its MATCH means equal
 types up to proofs, built from the same definitions (every package constant
 reachable from the statement compared by type and value, dependencies by
 `.olean`), under the same dependencies; an independent comparison with the
@@ -63,7 +66,14 @@ lengths. The rewritten checker compares expressions inside Lean; its auditor
 then found three more ways to obtain a wrong MATCH, and a later review two
 more: equal names with different definitions, and a checked module that
 overrode `#print axioms` to forge the answer. Both are refused now (the checker
-compares definitions and never reads output the checked code can print). Ship every
+compares definitions, and its driver loads the checked modules without running
+their code and returns its result on a pipe, not in a file). A further review
+found two more: with the draft elaborated in the candidate, a candidate
+initializer rewrote the result; and a stale `.olean` gave MATCH for a source
+that had changed. So the draft is elaborated only in the trusted base, and
+`lake build --no-build` must pass first. Both checkers still trust the `.olean`
+files they load: only the clean rebuild in a fresh clone and its kernel replay
+are evidence. Ship every
 checker with its negative tests and rerun them after each change. Every
 recorded hash needs a script that recomputes it, or nobody can check it.
 
