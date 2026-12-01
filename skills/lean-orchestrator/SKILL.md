@@ -289,7 +289,12 @@ copy-on-write builds, worker discipline).
   reach, not by text, reading nothing the checked modules can print, with
   the draft elaborated in a built checkout of the trusted base
   (`--draft-root`, required): `scripts/stmt_check.py`, shipped with its
-  negative tests. Reject a public
+  negative tests. It refuses a checked tree whose Lake files or dependency
+  directories differ from the base's and runs only the base's `lean` and
+  `lake`. The static guard is a lint, not a security boundary; the checkers
+  are sound only on a tree built by the base's Lean with a trusted Lake
+  configuration; credit rests on the clean rebuild with the base's
+  toolchain, the kernel replay and the axiom scan. Reject a public
   name declared in two files at submission time:
   `scripts/check_duplicate_names.py`.
 - Put what is left first on the project page, compute every status, date

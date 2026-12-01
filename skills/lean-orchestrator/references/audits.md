@@ -32,7 +32,9 @@ statement checker
 elaborated in a built checkout of the trusted base revision (`--draft-root`,
 required: compiling the draft runs the initializers, macros and elaborators of
 every module it imports, and a candidate's initializer once forged a PASS by
-rewriting the checker's result file); its MATCH means equal
+rewriting the checker's result file; before anything runs in the checked tree,
+its Lake configuration and dependency directories must be the base's); its
+MATCH means equal
 types up to proofs, built from the same definitions (every package constant
 reachable from the statement compared by type and value, dependencies by
 `.olean`), under the same dependencies; an independent comparison with the
@@ -71,9 +73,27 @@ their code and returns its result on a pipe, not in a file). A further review
 found two more: with the draft elaborated in the candidate, a candidate
 initializer rewrote the result; and a stale `.olean` gave MATCH for a source
 that had changed. So the draft is elaborated only in the trusted base, and
-`lake build --no-build` must pass first. Both checkers still trust the `.olean`
-files they load: only the clean rebuild in a fresh clone and its kernel replay
-are evidence. Ship every
+`lake build --no-build` must pass first. A third review forged a PASS through
+the Lake configuration of the checked tree: a `require` added to
+`lakefile.toml`, a path dependency inside the tree under an unchanged
+`lakefile.lean`, and a `lean-toolchain` naming a directory of the candidate's
+own tools each ran candidate code when the checker called `lake` or `elan`
+there, and that code patched the checker's driver. Now nothing runs in the
+checked tree until its four Lake/elan files equal the trusted base's byte for
+byte and every dependency directory is the base's (all others are listed and
+refused); `lean` and `lake` are the base's, by absolute path; the driver lies
+outside every checked tree and is checked by hash before each run. The same
+review desynchronised the static guard's scanner with escaped names
+(`«a"»`, `«/-»`), hid an attribute as `«command_elab»` and code in a
+`throwError "…{…}"` string; the guard now refuses whatever its lexer could read
+differently from Lean.
+
+The principle, written into the scripts: the static guard is a lint, not a
+security boundary. `stmt_check` and `axiom_check` are sound only on a tree
+built by the trusted base's Lean with a trusted Lake configuration, and they
+trust the `.olean` files they load. Credit rests on the clean rebuild in a
+fresh clone with the base's toolchain, its kernel replay and its axiom scan;
+nothing else is evidence. Ship every
 checker with its negative tests and rerun them after each change. Every
 recorded hash needs a script that recomputes it, or nobody can check it.
 

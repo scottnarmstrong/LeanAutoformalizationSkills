@@ -299,9 +299,15 @@ check server for single files, and one landing queue with a single integrator
 that builds only what changed. The skill ships these scripts with tests, a
 statement checker that compares proved theorems with their drafts by
 expression and by the definitions they reach (with negative tests), static
-guards, an axiom scan that runs none of the checked code (it trusts the
-`.olean` files it loads, so credit rests on a clean rebuild), a duplicate-name
-guard, and references on cutting packets, audits, and the project page.
+guards, an axiom scan that runs none of the checked code, a duplicate-name
+guard, and references on cutting packets, audits, and the project page. The
+static guards are a lint, not a security boundary. The statement checker and
+the axiom scan refuse a checked tree whose Lake configuration or dependency
+directories differ from the trusted base's, and use the base's `lean` and
+`lake`; they are sound only on a tree built by the base's Lean with a trusted
+Lake configuration, and they trust the `.olean` files they load. Credit rests
+on the clean rebuild in a fresh clone with the base's toolchain, its kernel
+replay and its axiom scan.
 
 The dependency graph supplies the mathematical task structure. Separate Lean
 evidence identifies which prerequisites are actually available. Model choice,

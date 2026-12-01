@@ -70,25 +70,33 @@ requests, never trusted. The orchestrator's own submissions name their paths
 like any packet. `run` merges queued packets (FIFO; an interface packet alone
 and first) into a candidate in the integration worktree, then:
 
-1. static guards (`static_checks.py`): they run in the candidate tree, but are
-   trusted because their files are protected and their configuration and the
-   frozen manifest are read from the trusted commit passed as `--base`; they
-   refuse `sorry`, `axiom`, `native_decide`, `unsafe`, `implemented_by`,
-   `extern`, `initialize`, `run_cmd`, `#eval`, `debug.` options, new
-   syntax, macros, elaborators and notation outside an allow-list, and the
-   attributes that install code (in `@[…]` and in `attribute […]`), so that
-   no packet code runs at build time or changes what the checkers read. The
-   words are matched anywhere in the code with comments and literal text
-   blanked (`open Lean in run_cmd …` once passed a guard anchored at line
-   starts). They also refuse symbolic links among the changed paths, as
-   `land.py` does at submission and when loading the queue;
+1. static guards (`static_checks.py`, run from the checkers' install outside
+   every worktree; their configuration and the frozen manifest are read from
+   the trusted commit passed as `--base`). They are a lint, not a security
+   boundary: they refuse the known ways for packet code to run at build time or
+   to change what the checkers read (`sorry`, `axiom`, `native_decide`,
+   `unsafe`, `implemented_by`, `extern`, `initialize`, `run_cmd`, `#eval`,
+   `debug.` options, new syntax, macros, elaborators and notation outside an
+   allow-list, the attributes that install code, in `@[…]` and in
+   `attribute […]`), and they refuse rather than guess wherever their lexer
+   could read the file differently from Lean (a string or docstring holding
+   `{`, an escaped name `«…»` that is not an ordinary identifier, an escaped
+   attribute or option name, an ambiguous character literal). A list of words
+   cannot be complete, so packet code may still run during the build; nothing
+   below relies on the guard for credit. They also refuse symbolic links among
+   the changed paths, as `land.py` does at submission and when loading the
+   queue;
 2. `lake build` of the changed modules and their dependents only;
 3. zero warnings (warnings of cached modules are read from their trace);
-4. axiom scan of the changed modules (`axiom_check.py`: `lake build
-   --no-build` first, so a stale `.olean` is an error, then Lean's
+4. axiom scan of the changed modules (`axiom_check.py --trusted-rev {base}`:
+   before any tool runs in the tree, the four Lake/elan files must equal the
+   trusted commit's and every dependency directory must lie outside the tree;
+   the toolchain's own `lean` and `lake` are used by absolute path; then
+   `lake build --no-build`, so a stale `.olean` is an error, then Lean's
    `collectAxioms` in a separate process that loads the environment and runs
    none of the packet's code; never `#print axioms` in a file that imports the
-   packet). The scan trusts the `.olean` files it loads;
+   packet). The scan trusts the `.olean` files it loads, which the build in
+   step 2 produced with packet code running, so it is feedback, not evidence;
 5. on any failure, drop the responsible packets and retry the rest;
 6. regenerate the project page, record the landing, fast-forward and push.
 
@@ -191,12 +199,15 @@ recompiled their own files. Measure it from the gate log before claiming it.
 Shipped: worktrees, landing, check server, gate, reports, prover limit, cache
 collection (`scripts/pipeline/`), the static guards and the axiom scan
 (`scripts/`, configured by [`../assets/guards.example.json`](../assets/guards.example.json)).
-Copy `scripts/` into the package's `scripts/guards/` (a protected path).
+Install `scripts/` once outside every worktree (e.g. `$CAMPAIGN_HOME/checkers/`,
+owned by the integrator, read-only to provers): a checker whose driver lies in
+the tree it checks is refused. Only `guards.json` lives in the package, at a
+protected path such as `scripts/guards/guards.json`.
 
 1. Prebuild dependencies once into a read-only directory; private toolchain copy
    with the gate; shared cache directory; `pipeline.json`; the integrator's
    user, owning the queue, the approvals and the integration worktree.
-2. Bootstrap commit by the orchestrator (guards, `guards.json`, manifest once
+2. Bootstrap commit by the orchestrator (`guards.json`, manifest once
    statements are frozen); after it, the integrator only.
 3. One prover launch tested end to end on a trivial packet before launching
    many.
@@ -207,7 +218,7 @@ and 6 on a toy package):
 
 ```text
 1. compile_gate.py install --toolchain DIR        # once per toolchain copy
-2. bootstrap commit: package, scripts/guards/, guards.json; push
+2. bootstrap commit: package, guards.json; push   # checkers installed apart
 3. worktree.py new p1                              # prover's worktree
 4. lean_check.py daemon & ; lean_check.py check FILE   # inside it, while proving
 5. land.py submit p1 --owned lean/Lib/P1 --summary "..."
@@ -230,8 +241,10 @@ their contracts:
   worktree and records exit code and last lines. When the quota of the account
   ends, the job waits for the reset or the owner decides; the relaunch in the
   same worktree is the one in [`packets.md`](packets.md).
-- **Nightly.** Fresh clone, private empty cache, full build, kernel replay,
-  axiom scan of every module; writes commit, time, result and module count; a
+- **Nightly.** Fresh clone, private empty cache, full build with the trusted
+  toolchain, kernel replay, axiom scan of every module
+  (`axiom_check.py --production-root-is-trusted-base`: the clone is the
+  reviewed commit); writes commit, time, result and module count; a
   watchdog alerts when the last pass is older than a day. Any nonzero exit of
   `axiom_check.py` fails the nightly with an alert, never a skip: exit 1 is an
   axiom outside the allowed three, exit 2 a tool error (stale build, unknown

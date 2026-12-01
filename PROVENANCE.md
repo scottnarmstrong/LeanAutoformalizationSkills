@@ -44,7 +44,12 @@ and its separate driver process, the approval files of the landing queue, and
 the shipped static guards and axiom scan. A second review led to the
 required trusted base for drafts (`--draft-root`), the driver's result on a
 pipe instead of a file, the stale-build check, word matching anywhere in the
-static guards, and the refusal of symbolic links. Each script is
+static guards, and the refusal of symbolic links. A third review led to
+the comparison of the Lake configuration and dependency directories with the
+trusted base before any tool runs in a checked tree, the base's `lean` and
+`lake` by absolute path, the driver's hash check, a guard lexer that refuses
+what it could read differently from Lean, and the statement that the guard
+is a lint and credit rests on the clean rebuild. Each script is
 configured by arguments or a JSON file and ships with tests that run on toy
 Lake packages.
 
