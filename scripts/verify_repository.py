@@ -20,6 +20,7 @@ REQUIRED_FILES = (
     "AGENTS.md", "CLAUDE.md", "INDEX.md", "README.md", "PROVENANCE.md",
     "SOURCES.md", "THIRD_PARTY_NOTICES.md", "LICENSE", "LICENSES/Apache-2.0.txt",
     "scripts/install_skills.py",
+    "skills/lean-orchestrator/scripts/StmtCheckDriver.lean",
 )
 REQUIRED_PYTHON = (
     "skills/build-proof-dependency-graph/scripts/proof_depgraph.py",
@@ -32,6 +33,9 @@ REQUIRED_PYTHON = (
     "skills/lean-orchestrator/tests/test_check_duplicate_names.py",
     "skills/lean-orchestrator/scripts/pipeline/land.py",
     "skills/lean-orchestrator/tests/pipeline/test_land.py",
+    "skills/lean-orchestrator/scripts/static_checks.py",
+    "skills/lean-orchestrator/scripts/axiom_check.py",
+    "skills/lean-orchestrator/tests/pipeline/test_first_hour.py",
     "skills/lean-project-architecture/scripts/check_lean_modules.py",
     "skills/lean-project-architecture/tests/test_check_lean_modules.py",
     "skills/lean-elaboration-test/scripts/count_lean_lines.py",

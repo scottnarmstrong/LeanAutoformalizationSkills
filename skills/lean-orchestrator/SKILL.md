@@ -265,10 +265,13 @@ one queue whose single integrator merges, builds only what changed, runs the
 guards and axiom checks, and publishes. Nobody else writes the branch or
 builds the whole project. Gate compiles machine-wide, measure the slot wait
 and set the number of provers from it; rebuild and replay clean every night
-and before every seal. Follow
+and before every seal. A landing is fast feedback, not trust: credit rests on
+the clean rebuild in a fresh clone with no shared cache, its kernel replay and
+its axiom scan. Follow
 [`references/build-and-landing-pipeline.md`](references/build-and-landing-pipeline.md)
-(scripts in `scripts/pipeline/`, with the measured numbers of a campaign
-that landed about 450,000 lines in two days) and
+(scripts in `scripts/pipeline/`, guards in `scripts/`, with the dated numbers
+of a campaign that landed about 450,000 lines, about 75,000 of them ported,
+in two days) and
 [`references/machine-resources.md`](references/machine-resources.md) (the
 minimal gate [`assets/lean-compile-gate.sh`](assets/lean-compile-gate.sh),
 copy-on-write builds, worker discipline).
@@ -282,7 +285,8 @@ copy-on-write builds, worker discipline).
 - Audit statements, proofs, conditional assemblies (pre-audits), seals, and
   the checking tools themselves, with fixed verdict lines:
   [`references/audits.md`](references/audits.md). Compare proved theorems
-  with their draft statements by expression, not by text:
+  with their draft statements by expression and by the definitions they
+  reach, not by text, reading nothing the checked modules can print:
   `scripts/stmt_check.py`, shipped with its negative tests. Reject a public
   name declared in two files at submission time:
   `scripts/check_duplicate_names.py`.
@@ -319,8 +323,9 @@ Stop condition: <precise obstruction or budget>; an input of the wrong form is
   a lemma to prove, not a stop
 Hard rules: <repository-mandated text verbatim>; when the repository uses Lean
   modules, require a `module` header, `public import` for the interface, and
-  `@[expose]` where bodies must unfold; one targeted `nice -n 5 lake build
-  <Module>` at a time; a compile-gate wait is expected, not a hang
+  `@[expose]` where bodies must unfold; check with `lean_check.py check
+  FILE`; run `lake build` only for the imports it names, one at a time,
+  niced; a compile-gate wait is expected, not a hang
 Handoff: files; approach; exact checks/results; axioms; uncertainty; ledger update
 ```
 

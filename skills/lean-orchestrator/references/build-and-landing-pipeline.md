@@ -1,11 +1,14 @@
 # Build-and-landing pipeline
 
 How to let many provers write Lean at once without compile slots or a landing
-backlog becoming the bottleneck. The design below landed about 450,000 lines
-of Lean in two days with up to 22 provers on one 16-core machine, after an
+backlog becoming the bottleneck. In one campaign the design below landed about
+450,000 lines of Lean (about 75,000 of them ported from an earlier
+development) in two days with up to 22 provers on one 16-core machine, after an
 earlier campaign on the same machine stalled on both. Scripts:
 [`../scripts/pipeline/`](../scripts/pipeline/) (configuration in one JSON
-file, [`pipeline.example.json`](../scripts/pipeline/pipeline.example.json)).
+file, [`pipeline.example.json`](../scripts/pipeline/pipeline.example.json));
+guards: [`../scripts/static_checks.py`](../scripts/static_checks.py) and
+[`../scripts/axiom_check.py`](../scripts/axiom_check.py).
 
 ## The design in one paragraph
 
@@ -49,27 +52,56 @@ goal. It never builds imports: if they are stale it names the one `lake build`
 to run. Server checks bypass the compile gate, so bound them by open files and
 memory per worktree (here 2 files, 5 GB). The runner stops every process whose
 working directory is the worktree when the prover exits. Do not use `lean
---incr-load` as a substitute: it crashed in the setups tried here.
+--incr-load` as a substitute: it crashed in the setups tried with Lean
+4.35.0-rc2.
 
 **One landing queue, one integrator** (`land.py submit|run|status`). `submit`
 checks that everything the worktree changed lies in its owned paths, commits it
-on the packet branch and queues the tip. Submission is gated on the
-orchestrator's review: the script that reviews prints `REVIEW_OK NAME` and the
-submit runs only on that line, never as a second command on the same line.
-The orchestrator's own submissions name their paths like any packet. `run`
-merges queued packets (FIFO; an interface packet alone and first) into a
-candidate in the integration worktree, then:
+on the packet branch and queues the tip. Two gates are approval files in
+`approvals_dir`, each naming one packet and one exact tip, written with
+`land.py approve` by the orchestrator or the review runner and never by a
+prover: `<tip>.policy` (`POLICY_OK NAME TIP`) for a packet that changes
+protected files (guards, pipeline scripts, lakefile, manifest, toolchain,
+frozen files), and, with `require_review`, `<tip>.review` (`REVIEW_OK NAME
+TIP`) for every packet. The review runner writes the review approval only when
+the reviewer's last line is exactly `REVIEW_OK NAME`. A packet without its
+approval waits in the queue; `--policy` and the flags of a queue entry are
+requests, never trusted. The orchestrator's own submissions name their paths
+like any packet. `run` merges queued packets (FIFO; an interface packet alone
+and first) into a candidate in the integration worktree, then:
 
-1. static guards (run from the trusted base revision, not from the candidate);
+1. static guards (`static_checks.py`): they run in the candidate tree, but are
+   trusted because their files are protected and their configuration and the
+   frozen manifest are read from the trusted commit passed as `--base`; they
+   refuse `sorry`, `axiom`, `native_decide`, `unsafe`, `implemented_by`,
+   `extern`, `initialize`, `run_cmd`, `#eval`, `debug.` options, and new
+   syntax, macros, elaborators and notation outside an allow-list, so that
+   no packet code runs at build time or changes what the checkers read;
 2. `lake build` of the changed modules and their dependents only;
 3. zero warnings (warnings of cached modules are read from their trace);
-4. axiom check of the changed modules (standard axioms only);
+4. axiom scan of the changed modules (`axiom_check.py`: Lean's
+   `collectAxioms` in a separate process that loads the environment and runs
+   none of the packet's code; never `#print axioms` in a file that imports the
+   packet);
 5. on any failure, drop the responsible packets and retry the rest;
 6. regenerate the project page, record the landing, fast-forward and push.
 
 The branch moves only after verification, so a kill at any point leaves the
 branch and the queue as they were. Two simultaneous builds of an uncached
 module both compile; the integrator builds once, before the branch moves.
+
+**What a landing proves.** A landing is fast feedback, not trust. It reads
+inputs that provers can write: the shared artifact cache (a forged `.olean`
+for a module's input hash is reused, never compiled), the `.trace` files of the
+worktrees (from which the warnings of cached modules are read), and the Lean
+code being built, which runs with the rights of the process that builds it.
+Run the integrator, the nightly and the approvals as a user the provers cannot
+impersonate; keep `queue_dir`, `approvals_dir` and the integration worktree out
+of their writable roots, and let them submit through a wrapper that runs
+`submit` as that user. Credit and seals rest only on the nightly (or pre-seal)
+clean rebuild in a fresh clone with a private empty cache and no shared state,
+its kernel replay and its axiom scan: a theorem is credited only once it is in
+a commit that passed them.
 
 **Single writer.** Only the integrator writes the campaign branch; the
 orchestrator works in its own worktree, not in the main clone (edits there
@@ -93,14 +125,22 @@ at the limit. The bash gate in [`../assets/lean-compile-gate.sh`](../assets/lean
 is the minimal version without measurement.
 
 **Nightly clean rebuild and replay.** Every night, and before every seal:
-build the branch in a fresh checkout with a private empty cache, run the full
-axiom sweep and the kernel replay, and record commit, time and result for the
-project page. Landing checks do not replay the kernel; the nightly does. A seal
-is submitted only after a replay of its closure passes.
+build the branch in a fresh clone with a private empty cache, run the full
+axiom scan and the kernel replay, and record commit, time, result and module
+count for the project page. Landing checks do not replay the kernel; the
+nightly does. A seal is submitted only after a replay of its closure passes. A
+watchdog restarts the nightly or raises an alert; the page shows the age of
+the last full replay and the modules added since (a dead nightly loop once left
+a nine-hour-old pass of 512 modules on the page while the library grew to
+3,580).
 
-**Alerts.** Every loop that can stop (branch sync, integrator, page refresh)
-writes an alert file that the orchestrator's wait loop reads. A branch sync
-stopped silently for 90 minutes before this rule.
+**Alerts.** Every loop that can stop (branch sync, integrator, page refresh,
+nightly) writes an alert file that the orchestrator's wait loop reads. A branch
+sync stopped silently for 90 minutes before this rule. A refresh of generated
+files regenerates them from the branch and never merges: a refresh worktree
+holding an unlanded commit conflicted with a later landing and failed for two
+hours, visible only in its own log, while the page undercounted finished nodes
+by a third.
 
 ## What changes rebuild
 
@@ -116,32 +156,78 @@ public signature inside an ordinary packet (an interface packet fixes every
 consumer and lands alone); batch seals and interface changes. Lake obeys
 `LEAN_NUM_THREADS` for the modules of one build.
 
-## Measured numbers of this campaign
+## Measured numbers of one campaign
+
+A worked example, not a target. Landing record: 2026-11-30 14:44 to
+2026-12-01 00:28 UTC; gate log: 2026-11-30 14:27 to 2026-12-01 00:28 UTC (the
+same window); line counts at 2026-12-01.
 
 | Quantity | Value |
 |---|---|
-| Lean landed | 453,388 code lines, 3,578 files, in about two days |
+| Lean landed | 453,388 code lines (about 75,000 ported), 3,578 files, in about two days |
 | Landings / packets | 316 landings carrying 360 packets in the 10 hours the landing record covers; 2 packets dropped by the integrator |
 | Integrator time per landing: merge, guards, build, axioms, publish (p50 / p90 / max) | 17 s / 33 s / 336 s (max: one changed definition file, 270 dependents rebuilt) |
 | Queue wait (p50 / p90); submit to landed (median) | 12 s / 20 s; 29 s |
 | Modules compiled per landing (p50 / p90) | 0 / 6: the cache served the rest |
 | Largest single landing | 430 ported files, 57k lines, 33 s |
-| Compiles through the gate | 11,026; wait/run 0.069; p90 slot wait 0.02 s |
+| Compiles through the gate | 10,966; wait/run 0.070; p90 slot wait 0.02 s |
 | Provers on 7 slots | 22, p90 wait 0 s over 30 minutes |
 | New worktree | 0.4 s, no disk |
 | Nightly (clean build, replay of 512 modules) | about 15 minutes, at low priority, landings continuing |
 | Shared cache | 9.8 GB |
 
-The target of at most 1.1 compiles per unique input was not met (1.79): the
+The target of at most 1.1 compiles per unique input was not met (1.78): the
 nightly clean builds and failed compiles count, and continuation packets
 recompiled their own files. Measure it from the gate log before claiming it.
 
 ## Setup checklist
 
+Shipped: worktrees, landing, check server, gate, reports, prover limit, cache
+collection (`scripts/pipeline/`), the static guards and the axiom scan
+(`scripts/`, configured by [`../assets/guards.example.json`](../assets/guards.example.json)).
+Copy `scripts/` into the package's `scripts/guards/` (a protected path).
+
 1. Prebuild dependencies once into a read-only directory; private toolchain copy
-   with the gate; shared cache directory; `pipeline.json`.
-2. Integration worktree; bootstrap commit (manifest, guards); first landing.
-3. One prover launch tested end to end on a trivial packet (runner, sandbox
-   writable roots, check daemon, submission) before launching many.
-4. Nightly job; alert files; page refresh on a timer; disk floor in the
-   launcher.
+   with the gate; shared cache directory; `pipeline.json`; the integrator's
+   user, owning the queue, the approvals and the integration worktree.
+2. Bootstrap commit by the orchestrator (guards, `guards.json`, manifest once
+   statements are frozen); after it, the integrator only.
+3. One prover launch tested end to end on a trivial packet before launching
+   many.
+4. Nightly job with its watchdog; alert files; page refresh on a timer.
+
+First hour (the test `tests/pipeline/test_first_hour.py` does steps 2, 3, 5
+and 6 on a toy package):
+
+```text
+1. compile_gate.py install --toolchain DIR        # once per toolchain copy
+2. bootstrap commit: package, scripts/guards/, guards.json; push
+3. worktree.py new p1                              # prover's worktree
+4. lean_check.py daemon & ; lean_check.py check FILE   # inside it, while proving
+5. land.py submit p1 --owned lean/Lib/P1 --summary "..."
+6. land.py run --once                              # integrator; then --loop
+7. land.py status                                  # landed, rejected, waiting
+```
+
+Not shipped (they depend on the machine, the agent engine and the accounts);
+their contracts:
+
+- **Launcher** (one for every job kind: packets, audits, seals). Inputs: job
+  name, prompt file, owned paths, input packets. Refuses when the running
+  provers, counted by exact session prefix, reach `prover_limit.py`; when the
+  remaining quota of the account cannot finish the job; below the free-disk
+  floor; when an owned path is owned by a running or queued packet; when a
+  named input has not landed. Writes an alert file on refusal.
+- **Runner.** Starts the engine in the worktree with subagents disabled, a
+  read-only home, writable roots limited to the worktree, the cache and the
+  check mailbox; on exit kills every process whose working directory is the
+  worktree and records exit code and last lines. When the quota of the account
+  ends, the job waits for the reset or the owner decides; the relaunch in the
+  same worktree is the one in [`packets.md`](packets.md).
+- **Nightly.** Fresh clone, private empty cache, full build, kernel replay,
+  axiom scan of every module; writes commit, time, result and module count; a
+  watchdog alerts when the last pass is older than a day.
+- **Seal step.** Replays the frozen theorem's closure first; then replaces the
+  body by `by exact Provider.export x y z` (checked by
+  `check_frozen_anchors.py`), submits with `--policy`, and waits for the seal
+  audit and the orchestrator's approval of that tip.

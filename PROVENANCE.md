@@ -33,10 +33,15 @@ The `lean-orchestrator` build-and-landing pipeline, packet, audit and
 project-page references, and the scripts `stmt_check.py`,
 `check_duplicate_names.py`, `scripts/pipeline/` and the seal-body rule of the
 frozen-anchor checker come from a later campaign that landed about 450,000
-lines of Lean in two days with up to 22 provers. Its findings ledger was
-triaged into general lessons; machine paths, accounts, quota tooling, project
-names and manuscript content were removed. Its measured pipeline numbers are
-kept as a worked example, without project identifiers. Each script is
+lines of Lean (about 75,000 of them ported from an earlier development) in two
+days with up to 22 provers. Its findings ledger was triaged into general
+lessons; machine paths, accounts, quota tooling, project names and manuscript
+content were removed. Unlike the earlier import, whose profiling numbers were
+removed, this campaign's measured pipeline numbers are kept, dated, as one
+campaign's worked example, without project identifiers. An independent review
+of the first version led to the statement checker's comparison of definitions
+and its separate driver process, the approval files of the landing queue, and
+the shipped static guards and axiom scan. Each script is
 configured by arguments or a JSON file and ships with tests that run on toy
 Lake packages.
 

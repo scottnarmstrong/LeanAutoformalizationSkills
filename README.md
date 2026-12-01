@@ -298,8 +298,9 @@ build-and-landing pipeline: worktrees sharing one artifact cache, a warm
 check server for single files, and one landing queue with a single integrator
 that builds only what changed. The skill ships these scripts with tests, a
 statement checker that compares proved theorems with their drafts by
-expression (with negative tests), a duplicate-name guard, and references on
-cutting packets, audits, and the project page.
+expression and by the definitions they reach (with negative tests), static
+guards, an axiom scan that the checked code cannot forge, a duplicate-name
+guard, and references on cutting packets, audits, and the project page.
 
 The dependency graph supplies the mathematical task structure. Separate Lean
 evidence identifies which prerequisites are actually available. Model choice,

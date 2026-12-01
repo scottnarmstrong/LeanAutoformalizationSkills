@@ -183,6 +183,17 @@ files:
 - at each conditional application, a term-level composition witness supplying
   every source premise from actual dependencies.
 
+Two checks from multi-agent campaigns (details in
+`lean-orchestrator/references/audits.md`): a predicate defined through
+integrals is satisfied by nonmeasurable or nonintegrable functions, so a
+conclusion using it must carry the measurability and integrability clauses;
+and compose the drafts into the frozen theorem in a transient file, inputs as
+`sorry`, so that the pieces type-check together (a universe mismatch passed
+every statement audit). When provers can change project definitions, compare
+the landed statement with the draft by expression and by the definitions it
+reaches (`lean-orchestrator/scripts/stmt_check.py`), and read axioms from a
+process the checked modules cannot print into.
+
 Delete temporary files after recording commands and output. Name reachability,
 imports, graph edges, and file existence do not demonstrate term-level
 consumption.

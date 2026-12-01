@@ -11,10 +11,12 @@ when.
 
 **Statement audits (before proving).** Draft statements against the pinned
 text: every hypothesis, quantifier order and constant dependence,
-normalizations, strictness, carriers. Two checks that found real defects here:
+normalizations, strictness, carriers. Checks that found real defects in one
+campaign:
 
 - For a hypothesis indexed by a stage or date, ask which data of other stages
-  the proof reads. Two interface gaps of this kind were found hours apart.
+  the proof reads. Two interface gaps of this kind were found hours apart
+  (in one campaign).
 - A predicate defined through integrals is satisfied by nonmeasurable or
   nonintegrable functions; conclusions that use one carry the measurability
   and integrability clauses. A draft existential with such a predicate alone
@@ -26,9 +28,13 @@ normalizations, strictness, carriers. Two checks that found real defects here:
 
 **Proof audits (after landing).** For each landed source theorem: the
 statement checker
-([`../scripts/stmt_check.py`](../scripts/stmt_check.py)) against the draft,
-an independent comparison with the printed statement, `#print axioms` exactly
-the standard three, and a read of the proof files for conditional helpers
+([`../scripts/stmt_check.py`](../scripts/stmt_check.py)) against the draft
+elaborated in the trusted base revision (`--draft-root`); its MATCH means equal
+types up to proofs, built from the same definitions (every package constant
+reachable from the statement compared by type and value, dependencies by
+`.olean`), under the same dependencies; an independent comparison with the
+printed statement; axioms exactly the standard three (the checker's own scan,
+not `#print axioms` in a file that imports the checked modules); and a read of the proof files for conditional helpers
 posing as source theorems, shadowed definitions, unused hypotheses that make a
 result vacuous, `sorry`, option overrides, `native_decide`, junk values.
 Audit the argument, not only the conclusion: one prover's conclusion was right
@@ -39,7 +45,7 @@ of the assembly layer exist and before sealing: hypotheses verbatim drafts,
 stage indices, the same constant in two places, circularity (does a premise of
 the induction presuppose its conclusion at the same stage?), and whether every
 premise can be supplied. Nothing is credited by a pre-audit. Here two
-pre-audits confirmed one unsuppliable hypothesis and found that nothing showed
+pre-audits (in one campaign) confirmed one unsuppliable hypothesis and found that nothing showed
 the standing assumptions satisfiable: add a non-vacuity theorem (an explicit
 instance of all standing assumptions) to every campaign.
 
@@ -54,7 +60,10 @@ with negative tests: pairs that must differ, inputs that must be refused. The
 first statement checker masked generated names with a regular expression on
 printed text and deleted 57 % of one statement; a prover noticed by comparing
 lengths. The rewritten checker compares expressions inside Lean; its auditor
-then found three more ways to obtain a wrong MATCH, now refused. Ship every
+then found three more ways to obtain a wrong MATCH, and a later review two
+more: equal names with different definitions, and a checked module that
+overrode `#print axioms` to forge the answer. Both are refused now (the checker
+compares definitions and never reads output the checked code can print). Ship every
 checker with its negative tests and rerun them after each change. Every
 recorded hash needs a script that recomputes it, or nobody can check it.
 
@@ -71,12 +80,18 @@ and the last line `VERDICT: PASS` or `VERDICT: FAIL(<list>)`. Seal audits that
 wrote their verdict in three formats would have been dropped by a strict
 parser; a loose parser credited a helper. Credit from the last line and from
 rows whose names are draft statement names, and test the parser on all
-existing reports when it changes.
+existing reports when it changes. Match an evidence file to a theorem by what
+the file is about (its file name and title), never by a mention: a status
+script credited a theorem from the seal audit of its companion, which named
+it; reading the computed status before publishing caught it.
 
 ## Credit
 
 A source node is credited only when a landed theorem with the exact statement
-(checker MATCH) has passed an independent audit and its premises are proved.
+(checker MATCH) has passed an independent audit, its premises are proved, and
+it is in a commit that passed the nightly clean rebuild in a fresh clone (or
+the pre-seal replay) with its kernel replay and axiom scan; a landing alone is
+not evidence.
 Conditional helpers are never credited as source nodes. A credited draft whose
 text changes after its audit loses the credit until re-audited (pin the
 audited text by hash).

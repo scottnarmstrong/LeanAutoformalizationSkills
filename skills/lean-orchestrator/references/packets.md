@@ -7,9 +7,9 @@ than stop.
 ## Cutting a packet
 
 - **Size to the engine.** One printed paragraph, one clause, or one mechanism
-  per packet. A packet asking for a whole subsection produced two helpers and
-  stopped; the same content cut into four packets by mechanism finished, the
-  first in 12 minutes. Say "do not stop early" and give a time budget.
+  per packet. In one campaign, a packet asking for a whole subsection produced
+  two helpers and stopped; the same content cut into four packets by mechanism
+  finished, the first in 12 minutes. Say "do not stop early" and give a time budget.
 - **Copy targets from the pinned text** at quoted lines, never from memory. If
   the source uses notation macros, give agents a generated copy with the macros
   written out and the same line numbers; a written warning about a macro did
@@ -39,8 +39,11 @@ When a target needs results that are not proved yet, the packet proves a
 conditional theorem under a distinct name (`X_of_inputs`), never the source
 theorem with extra premises.
 
-- List every premise by the draft statement it copies, written out in the
-  theorem; never hide one in a `def … : Prop`.
+- List every premise by the draft statement it copies, verbatim, written out
+  in the theorem, and state the conclusion as the draft's text verbatim; never
+  hide one in a `def … : Prop`. This made one campaign's endgame mechanical:
+  the last 22 exact statements, three providers and three seals took 20
+  minutes once the conditional theorems existed.
 - Say where each premise is used, and before launch read the proof's citations:
   every cited result is landed or in the list.
 - **Producer check.** Before a conditional theorem lands, check that the
@@ -92,26 +95,30 @@ axioms` of each; build commands and results; lines of code; what was ported and
 from where; uncertainties; suspected source errors with quoted raw text;
 pipeline problems met (slow checks, cache misses, gate waits) with times.
 
-## Prompts and runner
+## Prompts and launch
 
 - Write prompts with quoted heredocs (`<<'EOF'`); unquoted ones execute
   backticks and drop words.
-- Prompts name the branch commit for the source and ledgers; an agents' clone
-  was hundreds of commits behind.
+- Prompts name the branch commit for the source and ledgers; in one campaign
+  an agents' clone was hundreds of commits behind.
 - A rule in the prompt and the guard that enforces it must be the same text:
-  generate the prompt's list of forbidden tokens from the guard configuration.
-- Enforce by configuration, not by text: no subagent tool, a read-only home
-  (no memory files), writable roots limited to the worktree, the cache and the
-  check mailbox. A prover spawned subagents in spite of the brief and died on
-  the account limit.
+  generate the prompt's list of forbidden tokens from the guard configuration
+  (`static_checks.py --print-tokens`).
+- Enforce by configuration, not by text (the runner contract in
+  [`build-and-landing-pipeline.md`](build-and-landing-pipeline.md)): a prover
+  spawned subagents in spite of the brief and died on the account limit.
+- One launcher for every job kind (packets, audits, seals), with the same
+  limit check and relaunch rule: a seal audit killed at launch by an account
+  limit was relaunched by hand because the relauncher knew only packets.
 - Test the launch line once on a trivial packet; a quoting error in a sandbox
   option killed every job at start.
 
-## Relaunch after quota death
+## Relaunch after a stopped job
 
-A job on an account near its usage limit dies mid-packet with a one-line
-message. Detect it from the exit code and the last lines; fast-forward the
-worktree (owned files untouched); append a continuation note ("the previous run
-ended on an account limit; check the files in your owned directory, keep what
-is right, continue"); relaunch in the same worktree on another account, at most
-a few times. Do not launch on an account close to its limit.
+A job that stops mid-packet (for example at the account's usage limit) ends
+with a one-line message. Detect it from the exit code and the last lines. Do
+not launch a job that the remaining quota cannot finish. When the quota of the
+account ends, the job waits for the reset or the owner decides. To continue:
+fast-forward the worktree (owned files untouched), append a continuation note
+("the previous run stopped; check the files in your owned directory, keep what
+is right, continue"), and relaunch in the same worktree, at most a few times.
