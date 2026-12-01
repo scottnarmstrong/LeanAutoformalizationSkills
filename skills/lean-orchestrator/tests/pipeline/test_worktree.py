@@ -48,6 +48,19 @@ class WorktreeTest(unittest.TestCase):
             "worktree_root": "wt", "queue_dir": "queue", "packages_dir": "packages"}))
         self.cfg = W.Config(self.root / "config.json")
 
+    def test_replace_refs_ignored(self):
+        # REVIEW-4 F3: a prover's worktree can write refs/replace/; git as the pipeline runs it
+        # must still read the verified commit's own files and diff.
+        repo = self.root / "repo"
+        good = W.git(repo, "rev-parse", "HEAD")
+        evil = commit(repo, {"lean/lakefile.toml": "evil\n"})
+        W.git(repo, "reset", "-q", "--hard", good)
+        subprocess.run(["git", "replace", good, evil], cwd=repo, check=True)
+        plain = subprocess.run(["git", "ls-tree", "-r", "--name-only", good], cwd=repo,
+                               capture_output=True, text=True).stdout
+        self.assertIn("lean/lakefile.toml", plain)                       # the attack works
+        self.assertNotIn("lean/lakefile.toml", W.git(repo, "ls-tree", "-r", "--name-only", good))
+
     def test_config_errors(self):
         for content in ({"repo": "x"}, {"nonsense": 1}):
             (self.root / "bad.json").write_text(json.dumps(content))

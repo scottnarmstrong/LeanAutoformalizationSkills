@@ -5,8 +5,13 @@
 
 This is a lint, not a security boundary: it refuses the known ways for a packet to run code
 or change what the checkers read during the build, and it errs on the side of refusing, but
-a list of words cannot be complete. Credit rests on the clean rebuild in a fresh clone with
-the trusted base's toolchain, the kernel replay and the axiom scan, never on this guard.
+a list of words cannot be complete, so packet code may still run during any build, the
+nightly clean rebuild included. Credit rests on the clean rebuild in a fresh clone with the
+trusted base's toolchain, its kernel replay and its axiom scan (the only gate against
+`sorry`), with the replay and the scan isolated from the build (another user or sandbox,
+after every process of the build is gone, checkers and results not writable by the build);
+without that isolation, credit assumes that no packet code ran during the rebuild. Never on
+this guard.
 
 Run in the package directory of the candidate. REF is the trusted commit (`land.py` passes
 the verified campaign commit, plus the protected files of approved policy packets). The guard
@@ -36,14 +41,18 @@ Checks, each failure naming the file:
      `debug.` option, of `doc.verso` or with an escaped (`«…»`) option name, the
      declaration of syntax, notation, macros, elaborators, simprocs and
      `register_…`/`declare_…` commands, and, inside both `@[…]` and `attribute […]`, any
-     escaped name and the attributes that install code (`command_elab`, `term_elab`,
-     `tactic`, `macro`, `init`, `builtin_init`, every `builtin_…`, `…_parser`, `…_elab`,
-     `delab`, `app_delab`, `app_unexpander`, `simproc`, `extern`, …). Such code runs at
-     build time with the integrator's rights or changes what the checkers read. The words
-     are a fixed list: project extensions that install code under another name need
-     `extra_tokens`. Allow a token for some paths with `allow` (glob → token names), e.g.
-     notation in one reviewed file; the lexer refusals other than `docstring_brace` cannot
-     be allowed;
+     escaped name and every attribute that is not on the allow-list of plain attributes
+     (`PLAIN_ATTRIBUTES`: `simp`, `ext`, `instance`, `reducible`, `inline`, `norm_cast`,
+     `to_additive`, `gcongr`, `fun_prop`, `aesop`, …; extend it per project with
+     `extra_attributes`), so `formatter`, `parenthesizer`, `command_elab`, `tactic`,
+     `macro`, `init`, every `builtin_…`, `…_parser`, `…_elab`, `delab`, `app_unexpander`,
+     `positivity`, `norm_num` and any attribute nobody listed are refused; the arguments of
+     an allowed attribute must not name one of those either (`ATTR_WORDS`). Such code runs
+     at build time with the builder's rights, or changes what the checkers read. The
+     other words are a fixed list: project extensions that install code under another name
+     need `extra_tokens`. Allow a token for some paths with `allow` (glob → token names),
+     e.g. notation in one reviewed file; the lexer refusals other than `docstring_brace`
+     cannot be allowed;
   2. `check_frozen_anchors.py` with the manifest of REF (if the config names one);
   3. `check_duplicate_names.py` over the library directories.
 
@@ -51,7 +60,9 @@ Checks, each failure naming the file:
 configuration so that the rule and the guard are the same text.
 
 GUARDS.json (package-relative path; keys): library_dirs (list, required), manifest (path
-or null), allow ({glob: [token, ...]}), extra_tokens ({name: regex}).
+or null), allow ({glob: [token, ...]}), extra_tokens ({name: regex}), extra_attributes
+([attribute name, ...]: plain attributes of the project's dependencies, reviewed).
+git runs with GIT_NO_REPLACE_OBJECTS=1 (a replace ref cannot change what REF names).
 Exit 0 pass, 1 fail, 2 configuration error.
 """
 from __future__ import annotations
@@ -59,6 +70,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import os
 import re
 import subprocess
 import sys
@@ -72,9 +84,35 @@ HERE = Path(__file__).resolve().parent
 W = r"(?<![\w.'«])"
 E = r"(?![\w'!?])"
 ATTR_WORDS = (r"command_elab|term_elab|tactic|macro|init|builtin_init|builtin_\w+|delab|app_delab|"
-              r"\w+_parser|\w+_elab|"
-              r"app_unexpander|simproc|dsimproc|extern|implemented_by|env_linter|"
-              r"code_action|norm_num|positivity")
+              r"\w+_parser|\w+_elab|\w*formatter|\w*parenthesizer|doc_\w+|"
+              r"app_unexpander|simproc|dsimproc|\w+_simproc|\w+_dsimproc|extern|implemented_by|"
+              r"env_linter|\w*code_action\w*|norm_num|positivity|csimp|export")
+# Attributes whose handler only records data about the declaration (simp and other lemma
+# sets, instances, reducibility, code generation hints, generated lemmas). Every other
+# attribute in `@[…]` or `attribute […]` is refused unless guards.json lists it in
+# `extra_attributes`: Lean 4.35 registers about 190 attributes, and many evaluate the tagged
+# declaration at build time (`formatter`, `parenthesizer`, `combinator_formatter`,
+# `combinator_parenthesizer`, `category_parenthesizer`, every `…_parser`, `…_elab`,
+# `builtin_…`, `delab`, `app_unexpander`, `tactic`, `macro`, `init`, `doc_role` and the other
+# `doc_…`, `code_action_provider`, `quot_precheck`, `missing_docs_handler`,
+# `unused_variables_ignore_fn`, `server_rpc_method`, `widget_module`, `cbv_eval`, `cpass`,
+# `frameproc`, `sym_simproc`, `try_tactic`, `grind_tactic`, …; Mathlib adds `positivity`,
+# `norm_num` and other extensions). An allow-list fails closed on the attributes nobody
+# listed. The arguments of an allowed attribute are still scanned for ATTR_WORDS (an
+# attribute applied through another, as in `to_additive (attr := …)`, or an Aesop `tactic`
+# rule).
+PLAIN_ATTRIBUTES = frozenset("""
+    simp seval grind grind! grind? grind!? ext expose no_expose reducible irreducible
+    semireducible implicit_reducible instance_reducible inline noinline macro_inline
+    always_inline inline_if_reduce specialize nospecialize weak_specialize never_extract
+    instance default_instance class norm_cast push_cast coe refl symm trans congr
+    match_pattern elab_as_elim elab_without_expected_type induction_eliminator
+    cases_eliminator recursor deprecated inherit_doc pp_nodot pp_using_anonymous_constructor
+    wf_preprocess bv_normalize partial_fixpoint_monotone
+    to_additive to_dual simps gcongr fun_prop measurability continuity aesop mono bound
+    nontriviality field_simps mfld_simps nolint reassoc elementwise mk_iff zify_simps
+    qify_simps stacks kerodon
+""".split())
 TOKENS = {
     "sorry": r"\b(?:sorry|admit)\b",
     "axiom": W + r"axiom" + E,
@@ -272,12 +310,45 @@ def attribute_spans(body: str) -> list[tuple[int, int]]:
     return spans
 
 
+def attribute_entries(s: str) -> list[str]:
+    """The comma-separated entries of an attribute list (commas inside brackets excluded)."""
+    entries, depth, cur = [], 0, []
+    for c in s:
+        depth += 1 if c in "([{⟨" else -1 if c in ")]}⟩" else 0
+        if c == "," and depth <= 0:
+            entries.append("".join(cur))
+            cur = []
+        else:
+            cur.append(c)
+    entries.append("".join(cur))
+    return [e.strip() for e in entries if e.strip()]
+
+
+ATTR_HEAD = re.compile(r"(?:(?:scoped|local)\s+)*-?\s*([^\W\d][\w.']*[!?]*)")
+
+
+def attribute_problem(entry: str, plain: set[str]) -> str | None:
+    """None if an attribute entry is a plain attribute with harmless arguments; else why not."""
+    m = ATTR_HEAD.match(entry)
+    if not m:
+        return f"an attribute that is not a plain name: {entry[:40]!r}"
+    if m.group(1) not in plain:
+        return (f"`{m.group(1)}` is not on the list of plain attributes; if its handler runs no "
+                "code at build time, add it to extra_attributes in guards.json")
+    if w := re.search(ATTRIBUTE, entry[m.end():]):
+        return f"`{w.group(0)}` in the arguments of `{m.group(1)}`"
+    return None
+
+
 def symlinks(changed: list[str]) -> list[str]:
     return sorted(p for p in changed if p and Path(p).is_symlink())
 
 
 def git(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-c", "core.quotepath=off", *args], capture_output=True, text=True)
+    """git with replace refs ignored: `git replace` in any worktree would otherwise change what
+    the trusted commit names (its guard configuration, its frozen manifest, the diff)."""
+    return subprocess.run(["git", "-c", "core.quotepath=off", *args], capture_output=True, text=True,
+                          env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"})
 
 
 def at_base(base: str, path: str) -> str | None:
@@ -286,7 +357,9 @@ def at_base(base: str, path: str) -> str | None:
 
 
 def tokens_of(cfg: dict) -> dict[str, str]:
-    return {**TOKENS, "attribute": "@[…] / attribute […] containing " + ATTRIBUTE,
+    plain = sorted(PLAIN_ATTRIBUTES | set(cfg.get("extra_attributes", [])))
+    return {**TOKENS, "attribute": "@[…] / attribute […] naming an attribute not in ["
+            + " ".join(plain) + "], or with arguments containing " + ATTRIBUTE,
             **cfg.get("extra_tokens", {})}
 
 
@@ -305,14 +378,16 @@ def scan(path: str, text: str, tokens: dict[str, str], cfg: dict, drafts: set[st
             line = body.count("\n", 0, m.start()) + 1
             bad.append(f"{path}:{line}: forbidden token `{name}`")
     if "attribute" not in allowed:
+        plain = PLAIN_ATTRIBUTES | set(cfg.get("extra_attributes", []))
         for lo, hi in attribute_spans(body):
-            if "«" in body[lo:hi]:
-                line = body.count("\n", 0, lo) + 1
+            line = body.count("\n", 0, lo) + 1
+            inner = body[lo:hi - 1] if body[hi - 1:hi] == "]" else body[lo:hi]
+            if "«" in inner:
                 bad.append(f"{path}:{line}: forbidden token `attribute` (an escaped name «…» in an attribute)")
                 break
-            if m := re.search(ATTRIBUTE, body[lo:hi]):
-                line = body.count("\n", 0, lo + m.start()) + 1
-                bad.append(f"{path}:{line}: forbidden token `attribute` ({m.group(0)})")
+            why = next(filter(None, (attribute_problem(e, plain) for e in attribute_entries(inner))), None)
+            if why:
+                bad.append(f"{path}:{line}: forbidden token `attribute` ({why})")
                 break
     return bad
 
@@ -337,6 +412,9 @@ def main(argv: list[str] | None = None) -> int:
         cfg = json.loads(raw) if raw is not None else None
         if not isinstance(cfg, dict) or not cfg.get("library_dirs"):
             raise ValueError("library_dirs missing")
+        extra = cfg.get("extra_attributes", [])
+        if not isinstance(extra, list) or not all(isinstance(x, str) for x in extra):
+            raise ValueError("extra_attributes must be a list of attribute names")
     except ValueError as e:
         print(f"static_checks: no valid {a.config} at {a.base[:12]}: {e}", file=sys.stderr)
         return 2

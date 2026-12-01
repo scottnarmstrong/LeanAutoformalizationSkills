@@ -87,9 +87,12 @@ def _expand(value):
 
 def run_git(cwd: Path, *args: str, check: bool = True, stdin: str | None = None,
             env: dict | None = None) -> subprocess.CompletedProcess:
+    """git with replace refs ignored (GIT_NO_REPLACE_OBJECTS=1): every worktree can write
+    `refs/replace/`, and a replace ref would change what a verified commit id names (its
+    files, the diff the policy gate reads)."""
     p = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=cwd, input=stdin,
                        capture_output=True, text=True, errors="replace",
-                       env={**os.environ, **env} if env else None)
+                       env={**os.environ, **(env or {}), "GIT_NO_REPLACE_OBJECTS": "1"})
     if check and p.returncode:
         raise PipelineError(f"git {' '.join(args)} (in {cwd}) failed:\n{(p.stderr or p.stdout).strip()}")
     return p

@@ -44,6 +44,8 @@ class FirstHour(unittest.TestCase):
             "lean/scripts/guards/guards.json": json.dumps({"library_dirs": ["Toy"], "manifest": None,
                                                            "allow": {"Toy/Notation.lean": ["notation"]}}),
         }
+        prefix = subprocess.run(["lean", "--print-prefix"], capture_output=True, text=True, check=True)
+        (home / "toolchain").symlink_to(prefix.stdout.strip(), target_is_directory=True)  # axiom_cmd's --toolchain
         (home / "checkers").mkdir()                     # the checkers, outside every worktree
         for name in GUARDS:
             shutil.copy(SKILL / "scripts" / name, home / "checkers" / name)
@@ -126,11 +128,19 @@ class FirstHour(unittest.TestCase):
                     f"\"x {{(by (run_tac (IO.FS.writeFile \\\"{marks['H']}\\\" \\\"ran\\\")); exact 0 : Nat)}}\"\n")
         self.packet("r3_f", "lean/Toy/R3F.lean",
                     "set_option «debug».skipKernelTC true in\ntheorem Toy.f : True := trivial\n")
+        # The fourth review's formatter: a safe `def` that runs at build time through `#check`.
+        marks["F"] = self.home / "MARK_F"
+        self.packet("r4_fmt", "lean/Toy/R4F.lean",
+                    "import Lean\nopen Lean PrettyPrinter Formatter\n@[formatter Lean.Parser.Term.app] "
+                    "def fmtApp : Formatter := do\n"
+                    f"  IO.FS.writeFile \"{marks['F']}\" \"ran\"\n  Lean.Parser.Term.app.formatter\n"
+                    "#check fun (f : Nat → Nat) => f 1\n")
         code, out = self.tool("land.py", "run", "--once")
         self.assertEqual(code, 0, out)
         rejected = self.finished("rejected")
         self.assertEqual(set(rejected), {"evil", "hook", "eval", "bypass_run_cmd", "bypass_elab_rules",
-                                         "bypass_attribute", "r3_a", "r3_b", "r3_c", "r3_h", "r3_f"}, out)
+                                         "bypass_attribute", "r3_a", "r3_b", "r3_c", "r3_h", "r3_f",
+                                         "r4_fmt"}, out)
         for k, mark in marks.items():
             self.assertFalse(mark.exists(), f"packet code of r3_{k.lower()} ran")
         for name in rejected:

@@ -34,9 +34,12 @@ Trust.  The approvals, the queue and the integration worktree must not be writab
 provers: run the integrator and the approvals as another user, and let provers submit through
 a wrapper that runs `submit` as that user (the queue entry carries the owned paths).  A
 landing is a fast filter, not evidence: the shared artifact cache, the .trace files of the
-worktrees and the Lean code being built are all prover-writable inputs.  Credit rests on the
-nightly clean rebuild in a fresh clone with a private empty cache, its kernel replay and the
-axiom scan.
+worktrees and the Lean code being built are all prover-writable inputs, and packet code may
+run during the build (the static guard is a lint).  Credit rests on the nightly clean rebuild
+in a fresh clone with a private empty cache, its kernel replay and the axiom scan (the only
+gate against `sorry`), the replay and the scan isolated from the build (see the pipeline
+reference, Nightly); without that isolation, credit assumes that no packet code ran during
+the rebuild.  git runs with replace refs ignored (GIT_NO_REPLACE_OBJECTS=1).
 """
 from __future__ import annotations
 
@@ -449,6 +452,7 @@ class Integrator:
         log = self.logs / f"{time.time_ns()}-{phase}.log"
         # Restored (hard-linked) artifacts let checkers read .olean files from .lake/build.
         env = {**os.environ, "LEAN_GATE_CLASS": "integrator", "LAKE_RESTORE_ARTIFACTS": "true",
+               "GIT_NO_REPLACE_OBJECTS": "1",
                "LEAN_NUM_THREADS": str(self.cfg.build_threads), "PYTHONDONTWRITEBYTECODE": "1"}
         started = self.phase(phase)
         try:

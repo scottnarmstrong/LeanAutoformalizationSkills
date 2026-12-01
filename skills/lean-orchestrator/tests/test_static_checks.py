@@ -134,6 +134,33 @@ class Tokens(unittest.TestCase):
         # an unallowable refusal stays even when the config names it
         self.assertEqual(names('def a := s!"{1}"\n', {"allow": {"*": ["string_brace"]}}), {"string_brace"})
 
+    def test_attributes_allow_list(self):
+        # REVIEW-4 F2/F4: a formatter (a safe `def`, no `unsafe`) runs at build time through
+        # any `#check`; so do parenthesizers and every attribute nobody listed.
+        evil = ("import Lean\nopen Lean PrettyPrinter Formatter\n@[formatter Lean.Parser.Term.app] "
+                "def fmtApp : Formatter := Lean.Parser.Term.app.formatter\n#check fun (f : Nat → Nat) => f 1\n")
+        self.assertEqual(names(evil), {"attribute"})
+        for attr in ("formatter X", "parenthesizer X", "combinator_formatter X", "combinator_parenthesizer X",
+                     "category_parenthesizer term", "doc_role", "code_action_provider", "quot_precheck X",
+                     "positivity _ + _", "norm_num _ + _", "cbv_eval", "widget_module", "someNewAttr",
+                     "simp, formatter X", "local parenthesizer X", "scoped[NS] formatter X", "-csimp"):
+            self.assertIn("attribute", names(f"@[{attr}] def f := 1\n"), attr)
+            self.assertIn("attribute", names(f"attribute [{attr}] f\n"), attr)
+        plain = ("@[simp] theorem a : 1 = 1 := rfl\n@[simp ←, norm_cast] theorem b : 1 = 1 := rfl\n"
+                 "@[to_additive (attr := simp) \"doc\"] theorem c : 1 = 1 := rfl\n"
+                 "@[instance 100, reducible, inline] def d := 1\nattribute [local simp] a\nattribute [-simp] a\n"
+                 "@[aesop safe apply (rule_sets := [Measurable])] theorem e : True := trivial\n"
+                 "@[deprecated (since := \"2025-01-01\")] def g := 1\n@[grind =, ext, gcongr, fun_prop] def h := 1\n")
+        self.assertEqual(names(plain), set(), plain)
+        # An attribute applied through an allowed one, or an Aesop rule that runs a tactic.
+        for inner in ("formatter X", "parenthesizer X", "command_parser", "term_elab x", "init", "delab app.f",
+                      "builtin_init", "positivity _", "app_unexpander f", "doc_role", "csimp"):
+            self.assertIn("attribute", names(f"@[to_additive (attr := {inner})] def f := 1\n"), inner)
+        self.assertIn("attribute", names("@[aesop safe tactic] def f : Lean.Elab.Tactic.TacticM Unit := pure ()\n"))
+        # A per-project extension of the list, from guards.json.
+        self.assertEqual(names("@[my_simps] theorem a : 1 = 1 := rfl\n", {"extra_attributes": ["my_simps"]}), set())
+        self.assertIn("my_simps", S.tokens_of({"extra_attributes": ["my_simps"]})["attribute"])
+
     def test_no_abbreviated_flags(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             S.main(["--conf", "g.json", "--base", "HEAD"])
@@ -173,6 +200,28 @@ class Repository(unittest.TestCase):
     def test_clean_change_passes(self):
         (self.repo / "Toy/A.lean").write_text("def a := 2\n")
         self.assertEqual(self.run_checks(), (0, "STATIC_CHECKS: PASS\n"))
+
+    def test_replace_refs_ignored(self):
+        # REVIEW-4 F3: `git replace BASE EVIL` in a worktree must not change the configuration
+        # read from BASE (here: an `allow` that lifts every token).
+        (self.repo / "guards.json").write_text(json.dumps({"library_dirs": ["Toy"], "manifest": None,
+                                                           "allow": {"*": ["run_cmd"]}}))
+        self.git("commit", "-q", "-am", "evil")
+        evil = self.git("rev-parse", "HEAD").strip()
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.git("replace", self.git("rev-parse", "main").strip(), evil)
+        (self.repo / "Toy/A.lean").write_text("run_cmd pure ()\n")
+        self.assertIn("run_cmd", self.git("show", "main:guards.json"))      # the attack works
+        code, out = self.run_checks()
+        self.assertEqual(code, 1, out)
+        self.assertIn("forbidden token `run_cmd`", out)
+
+    def test_extra_attributes_must_be_a_list(self):
+        (self.repo / "guards.json").write_text(json.dumps({"library_dirs": ["Toy"], "extra_attributes": "x"}))
+        self.git("commit", "-q", "-am", "bad config")
+        code, out = self.run_checks()
+        self.assertEqual(code, 2, out)
+        self.assertIn("extra_attributes must be a list", out)
 
     def test_type_change_to_symlink(self):
         (self.repo / "Toy/A.lean").unlink()
