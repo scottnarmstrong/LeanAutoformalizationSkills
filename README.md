@@ -293,7 +293,13 @@ against the pinned source by an independent verifier before publication.
 
 When several agents build at once, the orchestrator also limits concurrent
 Lean compiles machine-wide and gives worktrees shared builds of the main
-branch, so workers do not overload CPU and memory.
+branch, so workers do not overload CPU and memory. For many provers it runs a
+build-and-landing pipeline: worktrees sharing one artifact cache, a warm
+check server for single files, and one landing queue with a single integrator
+that builds only what changed. The skill ships these scripts with tests, a
+statement checker that compares proved theorems with their drafts by
+expression (with negative tests), a duplicate-name guard, and references on
+cutting packets, audits, and the project page.
 
 The dependency graph supplies the mathematical task structure. Separate Lean
 evidence identifies which prerequisites are actually available. Model choice,
@@ -352,8 +358,7 @@ To check this checkout:
 ```bash
 python3 scripts/verify_repository.py
 PYTHONDONTWRITEBYTECODE=1 python3 skills/build-proof-dependency-graph/scripts/test_proof_depgraph.py
-PYTHONDONTWRITEBYTECODE=1 python3 skills/lean-orchestrator/tests/test_check_frozen_anchors.py
-PYTHONDONTWRITEBYTECODE=1 python3 skills/lean-orchestrator/tests/test_lean_compile_gate.py
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s skills/lean-orchestrator/tests
 PYTHONDONTWRITEBYTECODE=1 python3 skills/lean-project-architecture/tests/test_check_lean_modules.py
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests
 ```

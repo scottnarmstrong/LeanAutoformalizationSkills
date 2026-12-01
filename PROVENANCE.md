@@ -29,6 +29,17 @@ frozen files and definition closure, with dedicated regression tests for
 provider bypasses and line-ending changes. Repository scrub patterns can be
 supplied from an external file without embedding private names in the export.
 
+The `lean-orchestrator` build-and-landing pipeline, packet, audit and
+project-page references, and the scripts `stmt_check.py`,
+`check_duplicate_names.py`, `scripts/pipeline/` and the seal-body rule of the
+frozen-anchor checker come from a later campaign that landed about 450,000
+lines of Lean in two days with up to 22 provers. Its findings ledger was
+triaged into general lessons; machine paths, accounts, quota tooling, project
+names and manuscript content were removed. Its measured pipeline numbers are
+kept as a worked example, without project identifiers. Each script is
+configured by arguments or a JSON file and ships with tests that run on toy
+Lake packages.
+
 Public-source attributions are in [SOURCES.md](SOURCES.md). Adapted MIT
 material is identified inline and in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 References to the Apache-2.0 Lean-team workflow collection remain attributed;
