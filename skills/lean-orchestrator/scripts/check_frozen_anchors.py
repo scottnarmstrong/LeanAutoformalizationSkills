@@ -63,6 +63,55 @@ def has_module_header(text: str) -> bool:
     return False
 
 
+def explicit_binders(prefix: str) -> list[str] | None:
+    """Explicit binder names, in order, of the one theorem header that ends the frozen prefix."""
+    prefix = re.sub(r"(?s)/-.*?-/", " ", prefix)
+    prefix = re.sub(r"--[^\n]*", " ", prefix)
+    starts = list(re.finditer(r"(?m)^[ \t]*(?:theorem|lemma)[ \t]+[^\s({\[:]+", prefix))
+    if len(starts) != 1:
+        return None
+    names: list[str] = []
+    closing = {"(": ")", "{": "}", "[": "]", "\u2983": "\u2984"}
+    stack: list[str] = []
+    opened = 0
+    for k in range(starts[0].end(), len(prefix)):
+        ch = prefix[k]
+        if not stack and ch == ":":
+            return names
+        if ch in closing:
+            if not stack:
+                opened = k + 1
+                kind = ch
+            stack.append(closing[ch])
+        elif stack and ch == stack[-1]:
+            stack.pop()
+            if not stack and kind == "(":
+                head, colon, _ = prefix[opened:k].partition(":")
+                group = head.split()
+                if not colon or not group or not all(re.fullmatch(r"[^\W\d][\w']*", n) for n in group):
+                    return None
+                names += group
+                if len(set(names)) != len(names):
+                    return None  # shadowed binders: an argument would not refer to the intended one
+        elif not stack and not ch.isspace():
+            return None
+    return None
+
+
+def seal_body_ok(prefix: str, body: str, export: object) -> bool:
+    """`by exact EXPORT`, or `by exact EXPORT x y z` where `x y z` are exactly the explicit binders of
+    the frozen theorem, in order, with distinct names, on one line (a binder that is also a tactic
+    name on a new line would run as a tactic).  The bare export cannot close a theorem with explicit
+    binders before the colon.  `simpa using` is refused: it may bridge to a different statement."""
+    if not isinstance(export, str):
+        return False
+    name = re.escape(export)
+    if re.fullmatch(r"[ \t\n]*by[ \t]+exact[ \t]+" + name + r"[ \t\n]*", body):
+        return True
+    applied = re.fullmatch(r"[ \t\n]*by[ \t]+exact[ \t]+" + name + r"((?:[ \t]+[^\W\d][\w']*)+)[ \t\n]*", body)
+    return applied is not None and applied.group(1).split() == explicit_binders(prefix)
+
+
 class Guard:
     def __init__(self, root: Path, allow_non_module: bool = False) -> None:
         self.root = root.resolve()
@@ -436,9 +485,9 @@ class Guard:
         else:
             implementation = anchor.get("implementation")
             export = implementation.get("export") if isinstance(implementation, dict) else None
-            escaped = re.escape(export) if isinstance(export, str) else r"(?!)"
-            if not re.fullmatch(r"\s*by\s+(?:exact\s+|simpa\s+using\s+)" + escaped + r"\s*", body):
-                self.fail(f"{label}: SEALED body must be trivial assembly of exactly implementation.export")
+            if not seal_body_ok(prefix, body, export):
+                self.fail(f"{label}: SEALED body must be trivial assembly of exactly implementation.export "
+                          "(`by exact EXPORT`, optionally applied to the explicit binders in order)")
             lines = 0 if not body.strip() else body.strip().count("\n") + 1
             if lines > limits["max_body_lines"] or len(body.encode("utf-8")) > limits["max_body_bytes"]:
                 self.fail(f"{label}: SEALED body exceeds configured short assembly limits")
@@ -460,8 +509,10 @@ class Guard:
             return
         if actual_export != expected_export:
             self.fail(f"{label}: lexically resolved declaration name does not match fully qualified export")
-        if expected_kind and actual_kind != expected_kind:
-            self.fail(f"{label}: definition anchor must use literal `def`")
+        # `abbrev` is a reducible `def`; a source's data types (labels, constant packages)
+        # are structures.
+        if expected_kind and actual_kind not in {"def", "abbrev", "structure"}:
+            self.fail(f"{label}: definition anchor must use literal `def`, `abbrev` or `structure`")
         if kind == "theorem" and actual_kind not in {"theorem", "lemma"}:
             self.fail(f"{label}: theorem anchor must declare theorem or lemma")
 
@@ -534,11 +585,17 @@ class Guard:
                         approved.update((self.root / value).resolve() for value in values if isinstance(value, str))
             module, export = self.module_name(frozen), anchor.get("export", "")
             token = re.compile(r"(?<![A-Za-z0-9_.])" + re.escape(export) + r"(?![A-Za-z0-9_.])")
-            implementation_data = anchor.get("implementation", {})
-            provider_module = implementation_data.get("module", "")
-            provider_export = implementation_data.get("export", "")
-            provider_token = re.compile(
-                r"(?<![A-Za-z0-9_.])" + re.escape(provider_export) + r"(?![A-Za-z0-9_.])")
+            # A malformed implementation was already reported by implementation_path; never let it
+            # crash this pass or turn an empty export into a pattern that matches every file.
+            implementation_data = anchor.get("implementation")
+            if not isinstance(implementation_data, dict):
+                implementation_data = {}
+            provider_module = implementation_data.get("module")
+            provider_export = implementation_data.get("export")
+            if not isinstance(provider_module, str) or not provider_module:
+                provider_module = None
+            provider_token = (re.compile(r"(?<![A-Za-z0-9_.])" + re.escape(provider_export) + r"(?![A-Za-z0-9_.])")
+                              if isinstance(provider_export, str) and provider_export else None)
             provider_approved = {frozen.resolve()}
             if implementation is not None:
                 provider_approved.add(implementation.resolve())
@@ -559,9 +616,9 @@ class Guard:
                     if token.search(code):
                         self.fail(f"{anchor['id']}: DRAFT_SORRY used outside explicit frozen/audit allowlist: {path.relative_to(self.root)}")
                 if resolved not in provider_approved:
-                    if provider_module in reachable:
+                    if provider_module is not None and provider_module in reachable:
                         self.fail(f"{anchor['id']}: DRAFT provider imported directly or transitively outside its provider and frozen anchor: {path.relative_to(self.root)}")
-                    if provider_token.search(code):
+                    if provider_token is not None and provider_token.search(code):
                         self.fail(f"{anchor['id']}: DRAFT provider export used outside its provider and frozen anchor: {path.relative_to(self.root)}")
 
     def check_all_sorries(self) -> None:
