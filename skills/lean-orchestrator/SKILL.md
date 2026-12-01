@@ -1,6 +1,6 @@
 ---
 name: lean-orchestrator
-description: Coordinate a large multi-agent Lean 4 formalization around exact author-approved declarations, source-level dependency graphs, independent statement audits, bounded proof tasks, and safe landings. Use when planning or running parallel Lean work, reviewing proof status, landing integrated results, keeping concurrent builds from overloading the machine, or repairing a campaign affected by statement drift or hypothesis smuggling.
+description: Coordinate a large multi-agent Lean 4 formalization around exact author-approved declarations, source-level dependency graphs, independent statement audits, bounded proof tasks, and safe landings. Use when planning or running parallel Lean work, reviewing proof status, landing integrated results through a build-and-landing pipeline, keeping concurrent builds from overloading the machine, or repairing a campaign affected by statement drift or hypothesis smuggling.
 ---
 
 # Lean formalization orchestrator
@@ -102,7 +102,10 @@ Do this before extracting their proof graph or assigning downstream proof work.
 6. After approval, place one public declaration in one frozen Lean file and add
    exactly one project-owned manifest entry binding its source, path, fully
    qualified export, provider identity when applicable, frozen bytes, and
-   state. Every frozen Lean file must have exactly one manifest owner.
+   state. Every frozen Lean file must have exactly one manifest owner. Split an
+   approved draft into frozen files by script, and check that every frozen
+   term equals the approved term, following definition closures through
+   earlier anchors.
 
 A source theorem may be split only when the author approves the split. Preserve
 a shared constant or witness in one joint declaration unless the author
@@ -164,8 +167,12 @@ assembly such as:
 by exact Project.Provider.result
 ```
 
-Then run the project checker, compile the frozen export, inspect its axioms,
-and obtain an independent audit. Mark it `PROVED` only when all pass.
+or the export applied to the theorem's explicit binders, in order, on one
+line (`by exact Project.Provider.result x hx`); the bundled checker refuses
+anything else, including `simpa using`. Replay the seal's closure in the
+kernel before submitting it. Then run the project checker, compile the frozen
+export, inspect its axioms, and obtain an independent audit. Mark it `PROVED`
+only when all pass.
 
 The audit must verify:
 
@@ -251,32 +258,81 @@ process presence is not evidence of an upstream write. Preserve other sessions'
 files and index entries; stage explicit paths, inspect the entire staged diff,
 and use the repository's safe landing procedure.
 
-Harden the landing guards against bypass. They need: a kernel replay; a
+Harden the landing guards against bypass. They need: a kernel replay (at each
+landing or, by the owner's decision, nightly and before every seal, as in the
+pipeline below; credit then waits for it); a
 forbidden-construct lint that matches anywhere in masked code; library
 isolation by allow-list over the transitive import closure; Comparator
 Challenge placeholders resolved from `comparator.json`; and a mutation suite
 that an independent auditor extends. Follow
 [`references/landing-guards.md`](references/landing-guards.md).
 
-## Machine resources
+## Build, landing, and machine resources
 
-Lake has no job limit, so per-agent build caps do not bound the total: a
-few concurrent `lake build`s oversubscribe CPU and memory. Limit compiles
-machine-wide with the bundled
-[`assets/lean-compile-gate.sh`](assets/lean-compile-gate.sh), reserving one
-slot for main-branch checks. Give worktrees copy-on-write builds on a snapshot
-of main, and refresh the snapshot after every merge. Merge ready branches
-often. Each worker runs one targeted, niced build at a time. Measure before
-acting, and make killed checks visible. Follow
-[`references/machine-resources.md`](references/machine-resources.md).
+Many provers need a pipeline, not more build slots. Give each prover a
+worktree of the built campaign branch sharing one Lake artifact cache; check
+single files against a warm Lean server instead of `lake build`; land through
+one queue whose single integrator merges, builds only what changed, runs the
+guards and axiom checks, and publishes. Nobody else writes the branch or
+builds the whole project. Gate compiles machine-wide, measure the slot wait
+and set the number of provers from it; rebuild and replay clean every night
+and before every seal. A landing is fast feedback, not trust: credit rests on
+the clean rebuild in a fresh clone with no shared cache, its kernel replay and
+its axiom scan (the only gate against `sorry`). The replay and the scan read
+the `.olean` files the build wrote: isolating them from the build (another
+user or sandbox, after every process of the build is gone) protects the
+checkers and their answers, not the build output, so credit always assumes
+that no packet code ran during the rebuild (the guard, a lint, cannot
+guarantee it). Only per-module sandboxed compiles, whose output nothing else
+can write, would remove that assumption; this repository does not provide
+them. Follow
+[`references/build-and-landing-pipeline.md`](references/build-and-landing-pipeline.md)
+(scripts in `scripts/pipeline/`, guards in `scripts/`, with the dated numbers
+of a campaign that landed about 450,000 lines, about 75,000 of them ported,
+in two days) and
+[`references/machine-resources.md`](references/machine-resources.md) (the
+minimal gate [`assets/lean-compile-gate.sh`](assets/lean-compile-gate.sh),
+copy-on-write builds, worker discipline).
+
+## Packets, audits, and the project page
+
+- Cut packets to the engine, with owned directories, no sibling overlap,
+  conditional theorems under distinct names whose premises a producer can
+  prove, and explicit stopping rules:
+  [`references/packets.md`](references/packets.md).
+- Audit statements, proofs, conditional assemblies (pre-audits), seals, and
+  the checking tools themselves, with fixed verdict lines:
+  [`references/audits.md`](references/audits.md). Compare proved theorems
+  with their draft statements by expression and by the definitions they
+  reach, not by text, reading nothing the checked modules can print, with
+  the draft elaborated in a built checkout of the trusted base
+  (`--draft-root`, required): `scripts/stmt_check.py`, shipped with its
+  negative tests. It refuses a checked tree whose Lake files or dependency
+  directories differ from the base's or hold a FIFO, socket or device, and
+  runs only the base's `lean` and `lake`, in a private copy of the compared
+  Lake files. The static guard is a lint, not a security boundary; the
+  checkers are sound only on a quiescent tree (nothing writes to it or its
+  dependencies during the check) built by the base's Lean with a trusted Lake
+  configuration; credit rests on the clean rebuild with the base's
+  toolchain, the kernel replay and the axiom scan, on the assumption that
+  no packet code ran during the rebuild (as above). Reject a public
+  name declared in two files at submission time:
+  `scripts/check_duplicate_names.py`.
+- Put what is left first on the project page, compute every status, date
+  every number, count by graph nodes:
+  [`references/project-page.md`](references/project-page.md).
 
 ## Errata and deviations record
 
-Open a findings ledger when the sources are pinned, and record each candidate
-source error with its pinned location, quoted text, evidence, and status. Keep
+Open a findings ledger and a deviations ledger when the sources are pinned.
+Record each candidate source error with its pinned location, quoted text,
+evidence, and status, and each deliberate difference (statement, proof route,
+reading of undetermined text) with its location and the author ruling or
+reading; proof-route changes need an author ruling before work depends on them
+(template: [`assets/DEVIATIONS.template.md`](assets/DEVIATIONS.template.md)). Keep
 the Lean theorems that refute a printed claim or prove its correction as
 release evidence. Before release, write `docs/ERRATA-AND-DEVIATIONS.md` and a
-README section from the ledger. Have each erratum checked against the pinned
+README section from the two ledgers. Have each erratum checked against the pinned
 PDF by its writer and then by an independent refute-first verifier. Repairs of
 the project's own statements are not errata. Follow
 [`references/errata-and-deviations.md`](references/errata-and-deviations.md).
@@ -290,11 +346,14 @@ Frozen target: <ID, path, fully qualified export, pinned source/rulings>
 Allowed inputs: <proved graph predecessors and approved external inputs>
 Frozen files: read only; stop if the declaration appears wrong
 Checks: <targeted compile, exact application, axioms, lint/ledger>
-Stop condition: <precise obstruction or budget>
+Base and inputs: <branch commit>; <packets that must have landed>
+Stop condition: <precise obstruction or budget>; an input of the wrong form is
+  a lemma to prove, not a stop
 Hard rules: <repository-mandated text verbatim>; when the repository uses Lean
   modules, require a `module` header, `public import` for the interface, and
-  `@[expose]` where bodies must unfold; one targeted `nice -n 5 lake build
-  <Module>` at a time; a compile-gate wait is expected, not a hang
+  `@[expose]` where bodies must unfold; check with `lean_check.py check
+  FILE`; run `lake build` only for the imports it names, one at a time,
+  niced; a compile-gate wait is expected, not a hang
 Handoff: files; approach; exact checks/results; axioms; uncertainty; ledger update
 ```
 

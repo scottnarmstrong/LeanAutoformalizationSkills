@@ -293,7 +293,36 @@ against the pinned source by an independent verifier before publication.
 
 When several agents build at once, the orchestrator also limits concurrent
 Lean compiles machine-wide and gives worktrees shared builds of the main
-branch, so workers do not overload CPU and memory.
+branch, so workers do not overload CPU and memory. For many provers it runs a
+build-and-landing pipeline: worktrees sharing one artifact cache, a warm
+check server for single files, and one landing queue with a single integrator
+that builds only what changed. The skill ships these scripts with tests, a
+statement checker that compares proved theorems with their drafts by
+expression and by the definitions they reach (with negative tests), static
+guards, an axiom scan that loads the checked modules without running their
+code, a duplicate-name guard, and references on cutting packets, audits, and
+the project page. The static guards are a lint, not a security boundary, so
+packet code may run during any build, the nightly clean rebuild included. The
+statement checker and the axiom scan refuse a checked tree whose Lake files
+differ from the trusted base's, or whose dependency directories differ from
+the base's (compared only with `--trusted-base`; with `--trusted-rev` a
+dependency directory need only lie outside the checked tree), or whose Lake
+files or dependency trees hold a FIFO, socket or device, and run the base's
+`lean` and `lake` in a private copy of the compared Lake files; they are sound
+only on a tree built by the base's Lean with a trusted Lake configuration,
+they trust the `.olean` files they load, and they require that nothing writes
+to the checked tree or its dependencies during the check (check a quiescent
+checkout, not a prover's running worktree). The kernel replay accepts `sorry`,
+so the axiom scan is the only gate against it. Credit rests on the clean
+rebuild in a fresh clone with the base's toolchain, its kernel replay and its
+axiom scan. The replay and the scan read the `.olean` files that the build
+wrote, so isolating them from the build (another user or sandbox, after every
+process of the build is gone) protects the checkers and their answers but not
+the build output: packet code that ran during the build can have rewritten it.
+Credit therefore always assumes that no packet code ran during the rebuild,
+which the guard, a lint, cannot guarantee. The only stronger option is
+compiling each module in its own sandbox whose output nothing else can write
+(per-module sandboxed compiles); this repository does not provide it.
 
 The dependency graph supplies the mathematical task structure. Separate Lean
 evidence identifies which prerequisites are actually available. Model choice,
@@ -352,8 +381,7 @@ To check this checkout:
 ```bash
 python3 scripts/verify_repository.py
 PYTHONDONTWRITEBYTECODE=1 python3 skills/build-proof-dependency-graph/scripts/test_proof_depgraph.py
-PYTHONDONTWRITEBYTECODE=1 python3 skills/lean-orchestrator/tests/test_check_frozen_anchors.py
-PYTHONDONTWRITEBYTECODE=1 python3 skills/lean-orchestrator/tests/test_lean_compile_gate.py
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s skills/lean-orchestrator/tests
 PYTHONDONTWRITEBYTECODE=1 python3 skills/lean-project-architecture/tests/test_check_lean_modules.py
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests
 ```

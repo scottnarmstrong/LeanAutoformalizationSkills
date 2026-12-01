@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Machine-wide Lean compile gate.
 #
-# Lake has no job limit: every `lake build` starts about one compiler per core,
-# so several agents building at once oversubscribe CPU and memory (each
+# Lake bounds one build, not the machine: every `lake build` starts about one
+# compiler per core, so several agents building at once oversubscribe CPU and memory (each
 # compile can take 1-2 GB). This wrapper makes each compile of a `.lean` file
 # wait for one of a fixed number of machine-wide slots. A slot is an flock on
 # a file, released automatically when the compiler exits, even if it is killed.

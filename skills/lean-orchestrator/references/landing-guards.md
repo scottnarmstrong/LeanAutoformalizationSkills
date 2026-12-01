@@ -19,6 +19,11 @@ that calls `mkAuxLemma` within `withOptions`. Such a declaration can "prove"
   modules with `Lean.Kernel.Environment.replay`, or run `leanchecker`, against
   an environment built from their imports.
 - Run the full replay of every project module before any release or seal claim.
+- Exception by the owner's decision: a campaign with the landing queue of
+  [`build-and-landing-pipeline.md`](build-and-landing-pipeline.md) may replace
+  the replay at each landing by a full replay every night and before every
+  seal. A landing is then fast feedback, and no node counts as proved until a
+  passed full replay contains it.
 
 ## 2. Lint metaprogramming anywhere, on masked code
 

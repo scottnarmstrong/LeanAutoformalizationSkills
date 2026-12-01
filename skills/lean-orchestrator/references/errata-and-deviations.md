@@ -32,9 +32,37 @@ to list a supplied missing argument for a true step as a deviation.
 A published erratum is a public claim that named authors made an error. When
 in doubt, classify the item as a deviation or leave it out.
 
-## During the campaign: keep a findings ledger
+## During the campaign: keep two ledgers
 
-Open the ledger when the sources are pinned. Each entry records:
+Open both when the sources are pinned. Only the orchestrator edits them. The
+release record is written from both.
+
+**Findings (errata) ledger** (`ERRATA.md`). One entry per suspected source
+defect, as listed below.
+
+**Deviations ledger** (`DEVIATIONS.md`; template:
+[`../assets/DEVIATIONS.template.md`](../assets/DEVIATIONS.template.md)). One row
+per deliberate difference from the print, with its location and status:
+
+- `RULED`: the author approved it (quote the ruling or the approval record).
+- `INTERPRETED`: the text does not determine the reading; the reading used is
+  recorded.
+- `SCOPE`: a scope or convention choice with no effect on the final theorems.
+
+Record a deviation when the decision is taken, before work depends on it. The
+author rules on:
+
+- every difference in a frozen statement (the ruling travels with the approval
+  record);
+- every change of proof route that replaces a printed argument or an external
+  theorem, also when no frozen statement changes; say what it costs (lines,
+  generality) and what is lost;
+- a proposed definition that the text leaves open and that changes meaning.
+
+A worker or auditor that finds such a choice stops on that item and reports it.
+A deviation that turns out to be a source defect moves to the findings ledger.
+
+Each findings entry records:
 
 - the source, its pinned version, and the exact location (page, theorem,
   equation, or LaTeX label);

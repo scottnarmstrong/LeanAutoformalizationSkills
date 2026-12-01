@@ -266,6 +266,15 @@ class FrozenAnchorGuardTest(unittest.TestCase):
     def test_draft_provider_itself_and_own_frozen_anchor_are_allowed(self):
         self.assertEqual(self.check_manifest(), [])
 
+    def test_malformed_draft_provider_fails_closed_without_crash(self):
+        for bad in ("Project.Internal.Target", {"module": "Project.Internal.Target"}, None):
+            with self.subTest(implementation=bad):
+                manifest = self.valid_manifest()
+                manifest["anchors"][0]["implementation"] = bad
+                errors = self.check_manifest(manifest)
+                self.assertTrue(any("implementation" in error for error in errors), errors)
+                self.assertFalse(any("DRAFT provider export used" in error for error in errors), errors)
+
     def test_two_draft_anchors_cannot_share_provider(self):
         first = self.manifest["anchors"][0]
         text = self.anchor("by sorry").replace("theorem target", "theorem otherTarget")
@@ -349,6 +358,37 @@ class FrozenAnchorGuardTest(unittest.TestCase):
         self.write("Project/Frozen/Target.lean", self.anchor("by\n  exact Project.Internal.internalTarget\n  exact Project.Internal.internalTarget\n  exact Project.Internal.internalTarget"))
         self.manifest["anchors"][0]["state"] = "SEALED"
         self.assert_error("exceeds configured")
+
+    def test_definition_anchor_kinds(self):
+        for keyword, ok in (("abbrev", True), ("structure", True), ("theorem", False), ("opaque", False)):
+            with self.subTest(keyword=keyword):
+                body = ("abbrev frozenDefinition : Type := Nat" if keyword == "abbrev" else
+                        "structure frozenDefinition where\n  x : Nat" if keyword == "structure" else
+                        "theorem frozenDefinition : True := True.intro" if keyword == "theorem" else
+                        "opaque frozenDefinition : Nat")
+                text = ("module\n\n@[expose] public section\n\nnamespace Project\n" + body +
+                        "\nend Project\n\nend\n")
+                self.write("Project/Frozen/Definition.lean", text)
+                manifest = self.valid_manifest()
+                errors = self.check_manifest(manifest)
+                kind_errors = [e for e in errors if "definition anchor must use" in e]
+                self.assertEqual(kind_errors == [], ok, errors)
+
+    def test_seal_with_explicit_binders(self):
+        self.write("Project/Internal/Target.lean",
+                   "module\n\npublic section\n\nnamespace Project.Internal\n"
+                   "theorem internalTarget (n : Nat) (h : n = n) : True := True.intro\nend Project.Internal\n\nend\n")
+        draft = self.anchor("by sorry", declaration="theorem target (n : Nat) (h : n = n)")
+        self.write("Project/Frozen/Target.lean", draft)
+        manifest = self.valid_manifest()
+        for body, ok in (("by exact Project.Internal.internalTarget n h", True),
+                         ("by exact Project.Internal.internalTarget h n", False),
+                         ("by simpa using Project.Internal.internalTarget n h", False)):
+            with self.subTest(body=body):
+                self.write("Project/Frozen/Target.lean", draft.replace("by sorry", body))
+                manifest["anchors"][0]["state"] = "SEALED"
+                errors = self.check_manifest(manifest)
+                self.assertEqual(errors == [], ok, errors)
 
     def test_definition_drift_fails(self):
         self.write("Project/Frozen/Definition.lean", "def frozenDefinition : Nat := 2\n")
