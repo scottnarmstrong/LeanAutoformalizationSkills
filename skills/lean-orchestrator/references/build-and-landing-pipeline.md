@@ -79,7 +79,10 @@ and first) into a candidate in the integration worktree, then:
    `debug.` options, new syntax, macros, elaborators and notation outside an
    allow-list, and in `@[…]` and `attribute […]` every attribute outside an
    allow-list of plain ones such as `simp`, `instance` or `to_additive`, so
-   `formatter`, `parenthesizer`, elaborators and any unknown attribute), and
+   `formatter`, `parenthesizer`, elaborators and any other attribute name there;
+   the arguments of an allowed attribute, as in `to_additive (attr := …)`, are
+   checked only against a deny-list, so an attribute missing from it, such as
+   `missing_docs_handler`, can still run code through them), and
    they refuse rather than guess wherever their lexer
    could read the file differently from Lean (a string or docstring holding
    `{`, an escaped name `«…»` that is not an ordinary identifier, an escaped
@@ -121,11 +124,16 @@ replace refs (`GIT_NO_REPLACE_OBJECTS=1`): every worktree can write
 `refs/replace/`, which would make a verified commit id name other files.
 Credit and seals rest only on the nightly (or pre-seal) clean rebuild in a
 fresh clone with a private empty cache and no shared state, its kernel replay
-and its axiom scan, with the replay and the scan isolated from the build (see
+and its axiom scan, the replay and the scan isolated from the build (see
 **Nightly** below): a theorem is credited only once it is in a commit that
 passed them. Packet code may run during that rebuild too, and the axiom scan
-is the only gate against `sorry`; where the isolation is missing, every credit
-claim says that it assumes no packet code ran during the rebuild.
+is the only gate against `sorry`. The replay and the scan read the `.olean`
+files that the build wrote, so their isolation protects the checkers and their
+answers but not the build output: every credit claim says that it assumes no
+packet code ran during the rebuild, which the guard, a lint, cannot guarantee.
+The only stronger option is compiling each module in its own sandbox whose
+output nothing else can write (per-module sandboxed compiles, output hashes
+recorded outside the sandbox); this repository does not provide it.
 
 **Single writer.** Only the integrator writes the campaign branch; the
 orchestrator works in its own worktree, not in the main clone (edits there
@@ -282,20 +290,28 @@ their contracts:
   declaration, then accepted by the guard, started a process during `lake
   build` that patched the scan's driver, and the scan passed
   `theorem bad : 1 = 2 := sorry`). So isolate the replay and the scan from the
-  build: (a) build in a sandbox, its own user or container, no network, write
-  access only to the clone and its cache; (b) start the replay only after every
-  process of the build is gone (tear the container down, or kill every process
-  of the build user and check that none is left); (c) run the replay and the
-  scan as another user, or in a fresh sandbox, with read-only access to the
-  build output and a private `TMPDIR`; the checkers, the toolchain and the
-  results directory must not be writable by the build's user. A campaign that
-  cannot provide this states on every credit claim (project page, ledger,
-  release) that credit assumes no packet code ran during the rebuild. Any nonzero exit of
+  build, which protects the checkers, the toolchain and the results: (a) build
+  in a sandbox, its own user or container, no network, write access only to the
+  clone and its cache; (b) start the replay only after every process of the
+  build is gone (tear the container down, or kill every process of the build
+  user and check that none is left); (c) run the replay and the scan as another
+  user, or in a fresh sandbox, with read-only access to the build output and a
+  private `TMPDIR`; the checkers, the toolchain and the results directory must
+  not be writable by the build's user. This does not protect the build output:
+  the replay and the scan read the `.olean` files that the build wrote, and
+  code that ran during the build can rewrite them before it ends, leaving
+  Lake's `.hash` files as they were (a fifth review did: a process started by
+  the build replaced the `.olean` of `theorem main : 1 = 2 := sorry` by that of
+  a proof of `1 = 1`, and the isolated scan passed). So every credit claim
+  (project page, ledger, release) states that credit assumes no packet code ran
+  during the rebuild. Only per-module sandboxed compiles, each module compiled
+  in its own sandbox whose output nothing else can write, would remove that
+  assumption; this repository does not provide them. Any nonzero exit of
   `axiom_check.py` fails the nightly with an alert, never a skip: exit 1 is an
   axiom outside the allowed three, exit 2 a tool error (stale build, unknown
   module, or two modules that declare the same constant, which the message
-  names: `modules A and B both declare C`). With `check_duplicate_names.py`
-  in the static guards the last should not occur on the campaign branch.
+  names: `modules A and B both declare C`). With `check_duplicate_names.py` in
+  the static guards the last should not occur on the campaign branch.
 - **Seal step.** Replays the frozen theorem's closure first; then replaces the
   body by `by exact Provider.export x y z` (checked by
   `check_frozen_anchors.py`), submits with `--policy`, and waits for the seal

@@ -45,20 +45,29 @@ the shipped static guards and axiom scan. A second review led to the
 required trusted base for drafts (`--draft-root`), the driver's result on a
 pipe instead of a file, the stale-build check, word matching anywhere in the
 static guards, and the refusal of symbolic links. A third review led to
-the comparison of the Lake configuration and dependency directories with the
-trusted base before any tool runs in a checked tree, the base's `lean` and
-`lake` by absolute path, the driver's hash check, a guard lexer that refuses
-what it could read differently from Lean, and the statement that the guard
-is a lint and credit rests on the clean rebuild. A fourth review led to the
-refusal of FIFOs, sockets and devices in the Lake files and dependency trees,
-Lake run in a private staged copy of the compared files, the driver given to
-Lean on standard input, the quiescence condition for checked trees, the
-isolation of the nightly's replay and axiom scan from its build (or credit
-qualified by the assumption that no packet code ran), replace refs ignored by
-every git call, and an allow-list of plain attributes in the static guards.
-Each script is
-configured by arguments or a JSON file and ships with tests that run on toy
-Lake packages.
+the comparison of the Lake configuration and (with `--trusted-base`; with
+`--trusted-rev` a dependency directory need only lie outside the checked tree)
+the dependency directories with the trusted base before any tool runs in a
+checked tree, the base's `lean` and `lake` by absolute path, the driver's hash
+check, a guard lexer that refuses what it could read differently from Lean,
+and the statement that the guard is a lint and credit rests on the clean
+rebuild. A fourth review led to the refusal of FIFOs, sockets and devices in
+the Lake files and dependency trees, Lake run in a private staged copy of the
+compared files, the driver given to Lean on standard input, the quiescence
+condition for checked trees, the isolation of the nightly's replay and axiom
+scan from its build, replace refs ignored by every git call, and an allow-list
+of plain attribute names in the static guards. A fifth review forged the build
+output from code run during the build, and the isolated scan passed a theorem
+proved by `sorry`; the texts now say that the replay and the scan read the
+`.olean` files that the build wrote, so their isolation protects the checkers
+and their answers but not the build output, and that credit always assumes
+that no packet code ran during the rebuild. The only stronger option,
+per-module sandboxed compiles whose output nothing else can write, is one this
+repository does not provide. The same review showed that the arguments of an
+allowed attribute are checked only against a deny-list, which the texts now
+say, and led to a test for symbolic links in compared dependency trees. Each
+script is configured by arguments or a JSON file and ships with tests that run
+on toy Lake packages.
 
 Public-source attributions are in [SOURCES.md](SOURCES.md). Adapted MIT
 material is identified inline and in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

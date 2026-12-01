@@ -37,9 +37,11 @@ landing is a fast filter, not evidence: the shared artifact cache, the .trace fi
 worktrees and the Lean code being built are all prover-writable inputs, and packet code may
 run during the build (the static guard is a lint).  Credit rests on the nightly clean rebuild
 in a fresh clone with a private empty cache, its kernel replay and the axiom scan (the only
-gate against `sorry`), the replay and the scan isolated from the build (see the pipeline
-reference, Nightly); without that isolation, credit assumes that no packet code ran during
-the rebuild.  git runs with replace refs ignored (GIT_NO_REPLACE_OBJECTS=1).
+gate against `sorry`), and always assumes that no packet code ran during the rebuild: the
+replay and the scan read the `.olean` files the build wrote, so isolating them from the build
+(see the pipeline reference, Nightly) protects the checkers, not the build output; only
+per-module sandboxed compiles would remove the assumption, and this repository does not
+provide them.  git runs with replace refs ignored (GIT_NO_REPLACE_OBJECTS=1).
 """
 from __future__ import annotations
 

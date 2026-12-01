@@ -11,9 +11,11 @@ What this check is worth. It is sound only on a candidate built by the trusted b
 with a trusted Lake configuration, it trusts the `.olean` files it loads, and it requires that
 nothing writes to the candidate or its dependency directories while it runs (see Limits).
 Credit rests on the clean rebuild in a fresh clone with the base's toolchain, its kernel replay
-and its axiom scan, the replay and the scan isolated from the build (packet code may run during
-the build, and the axiom scan is the only gate against `sorry`: the kernel accepts `sorryAx`);
-this check is fast feedback that a statement was not changed, not evidence for credit.
+and its axiom scan (the only gate against `sorry`: the kernel accepts `sorryAx`), and always on
+the assumption that no packet code ran during that rebuild: the replay and the scan read the
+`.olean` files the build wrote, which such code can forge, and isolating them from the build
+protects the checkers, not the build output (see Limits). This check is fast feedback that a
+statement was not changed, not evidence for credit.
 
 Trust. Compiling the draft runs the code of every module the draft imports: their
 initializers, macros, elaborators and notation. That package must be trusted, so the draft is
@@ -84,24 +86,28 @@ How it runs:
      definitions, under the same dependencies.
   5. The axioms of every production theorem must stay within the allowed axioms.
 
-Limits. The check trusts the `.olean` files it loads (they are up to date with their
-sources, step 1, but whoever can write them can forge them). It trusts the toolchain
-directory, the trusted base checkout, the shared dependency directories and this script with
-its driver: install them where no prover can write (the hash protects the driver against a
-dependency that patches it, not against a patched copy of this script). It reads --root's
-sources and build, and the dependency directories it compares, while it runs, so it requires
-that nothing writes to the candidate or its dependencies during the check: no process of the
-prover alive, so check in a quiescent checkout (a fresh checkout of the packet's tip, or a
-worktree whose job has ended and every process of it is gone), never in the prover's own
-worktree while its job runs. A process that writes there during the check cannot make Lake
-run its code (Lake reads only the staged copy and the accepted directories, the base's own
-for a compared copy), but it can change the `.olean` files and sources read from --root, and
-a dependency tree while it is being compared. A process of the same user can also rewrite this script, the driver or the
-toolchain. Lake must find every dependency at a path inside the package (a path dependency
-whose directory is outside it by its own path, `../dep`, cannot be staged and is refused).
-Comparing a copied dependency tree reads all of it; share dependency directories (a symbolic
-link to one directory) to keep that cheap. A MATCH says nothing about the proof beyond its
-axioms.
+Limits. The check trusts the `.olean` files it loads (they are up to date with their sources,
+step 1, but whoever can write them can forge them, and code that ran during the build that wrote
+them can have rewritten them before the build ended, leaving Lake's `.hash` files as they were;
+both sides of the comparison then load the forged files). Running the check as another user or
+in a sandbox after the build protects the check and its answer, not its input; only compiling
+each module in its own sandbox whose output nothing else can write (per-module sandboxed
+compiles) would, and this repository does not provide it. It trusts the toolchain directory, the
+trusted base checkout, the shared dependency directories and this script with its driver:
+install them where no prover can write (the hash protects the driver against a dependency that
+patches it, not against a patched copy of this script). It reads --root's sources and build, and
+the dependency directories it compares, while it runs, so it requires that nothing writes to the
+candidate or its dependencies during the check: no process of the prover alive, so check in a
+quiescent checkout (a fresh checkout of the packet's tip, or a worktree whose job has ended and
+every process of it is gone), never in the prover's own worktree while its job runs. A process
+that writes there during the check cannot make Lake run its code (Lake reads only the staged
+copy and the accepted directories, the base's own for a compared copy), but it can change the
+`.olean` files and sources read from --root, and a dependency tree while it is being compared. A
+process of the same user can also rewrite this script, the driver or the toolchain. Lake must
+find every dependency at a path inside the package (a path dependency whose directory is outside
+it by its own path, `../dep`, cannot be staged and is refused). Comparing a copied dependency
+tree reads all of it; share dependency directories (a symbolic link to one directory) to keep
+that cheap. A MATCH says nothing about the proof beyond its axioms.
 
 Output, one line per theorem: MATCH, DIFFERENT (with the first difference), NOT_PROVED,
 NO_STATEMENT, AXIOMS, AXIOMS_MISSING; DRAFT_ERRORS or MODULE_ERRORS for the whole run; last

@@ -19,14 +19,17 @@ forge them), and it requires that nothing writes to the tree or its dependency d
 while it runs (check a quiescent checkout; see stmt_check.py, Limits). It is the only gate
 against `sorry`: the kernel replay accepts `sorryAx`, an axiom. For credit, only the scan on
 the clean rebuild in a fresh clone (with the base's toolchain), next to its kernel replay,
-counts, and only when the replay and the scan are isolated from the build: packet code may run
-during the build (the static guard is a lint), with the rights of the user that builds, and
-could rewrite this script, its driver or its answer. So the nightly builds in a sandbox (its
-own user or container, no network), runs the replay and this scan only after every process of
-the build is gone, as another user with read-only access to the build output, a private
-TMPDIR, and the checkers, toolchain and results not writable by the build's user; a campaign
-that cannot provide this credits only on the stated assumption that no packet code ran during
-the rebuild. On a prover's or the integrator's tree the scan is fast feedback.
+counts, and always on the stated assumption that no packet code ran during the rebuild. Packet
+code may run during the build (the static guard is a lint), with the rights of the user that
+builds. Isolation (the nightly builds in a sandbox, its own user or container, no network, and
+runs the replay and this scan only after every process of the build is gone, as another user
+with read-only access to the build output, a private TMPDIR, and the checkers, toolchain and
+results not writable by the build's user) keeps such code from rewriting this script, its
+driver or its answer; it does not protect the `.olean` files the build wrote, which this scan
+and the replay read and which such code can forge before the build ends (a fifth review passed
+a theorem proved by `sorry` that way). Only per-module sandboxed compiles, each module's output
+writable by nothing else, would remove the assumption; this repository does not provide them.
+On a prover's or the integrator's tree the scan is fast feedback.
 
 The trust checks of stmt_check.py come first, before any tool runs (exit 2 on a refusal): the
 four Lake/elan files (`lakefile.lean`, `lakefile.toml`, `lake-manifest.json`,

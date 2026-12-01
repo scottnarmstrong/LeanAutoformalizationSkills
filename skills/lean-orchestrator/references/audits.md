@@ -100,7 +100,12 @@ dependencies during the check: check a quiescent checkout (a fresh checkout of
 the packet's tip, or a worktree whose job has ended with every process gone),
 never the prover's own worktree while its job runs. The same review ran code
 during `lake build` through a `@[formatter]` declaration the guard accepted;
-the guard now accepts only an allow-list of plain attributes.
+the guard now refuses, in `@[…]` and `attribute […]`, every attribute name
+outside an allow-list of plain attributes, but it checks the arguments of an
+allowed attribute only against a deny-list, so `to_additive (attr :=
+missing_docs_handler …)` still ran code at build time in a fifth review. That
+review also forged the build output from code run during the build: the
+isolated scan passed a theorem proved by `sorry` (see the principle below).
 
 The principle, written into the scripts: the static guard is a lint, not a
 security boundary, so packet code may run during any build, the nightly clean
@@ -113,9 +118,14 @@ kernel replay and its axiom scan, the replay and the scan isolated from the
 build: build in a sandbox (own user or container, no network), start the
 replay only after every process of the build is gone, and run the replay and
 the scan as another user with read-only access to the build output, the
-checkers, toolchain and results not writable by the build's user. Where a
-campaign cannot provide that isolation, its credit claims say that they
-assume no packet code ran during the rebuild. Nothing else is evidence. Ship every
+checkers, toolchain and results not writable by the build's user. That
+isolation protects the checkers and their answers, not the build output: the
+replay and the scan read the `.olean` files that the build wrote, which code
+run during the build can forge. So every credit claim says that it assumes no
+packet code ran during the rebuild (the guard, a lint, cannot guarantee it).
+The only stronger option is compiling each module in its own sandbox whose
+output nothing else can write (per-module sandboxed compiles); this repository
+does not provide it. Nothing else is evidence. Ship every
 checker with its negative tests and rerun them after each change. Every
 recorded hash needs a script that recomputes it, or nobody can check it.
 
@@ -143,8 +153,8 @@ A source node is credited only when a landed theorem with the exact statement
 (checker MATCH) has passed an independent audit, its premises are proved, and
 it is in a commit that passed the nightly clean rebuild in a fresh clone (or
 the pre-seal replay) with its kernel replay and axiom scan, isolated from the
-build as above (or, without that isolation, credited on the stated assumption
-that no packet code ran during the rebuild); a landing alone is not evidence.
+build as above, and always on the stated assumption that no packet code ran
+during the rebuild; a landing alone is not evidence.
 Conditional helpers are never credited as source nodes. A credited draft whose
 text changes after its audit loses the credit until re-audited (pin the
 audited text by hash).

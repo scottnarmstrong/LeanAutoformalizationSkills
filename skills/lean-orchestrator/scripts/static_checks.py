@@ -8,10 +8,11 @@ or change what the checkers read during the build, and it errs on the side of re
 a list of words cannot be complete, so packet code may still run during any build, the
 nightly clean rebuild included. Credit rests on the clean rebuild in a fresh clone with the
 trusted base's toolchain, its kernel replay and its axiom scan (the only gate against
-`sorry`), with the replay and the scan isolated from the build (another user or sandbox,
-after every process of the build is gone, checkers and results not writable by the build);
-without that isolation, credit assumes that no packet code ran during the rebuild. Never on
-this guard.
+`sorry`), and always assumes that no packet code ran during the rebuild, which this guard
+cannot guarantee: the replay and the scan read the `.olean` files the build wrote, so isolating
+them from the build protects the checkers and their answers, not the build output. Only
+per-module sandboxed compiles would remove the assumption; this repository does not provide
+them. Never on this guard.
 
 Run in the package directory of the candidate. REF is the trusted commit (`land.py` passes
 the verified campaign commit, plus the protected files of approved policy packets). The guard
@@ -46,9 +47,12 @@ Checks, each failure naming the file:
      `to_additive`, `gcongr`, `fun_prop`, `aesop`, …; extend it per project with
      `extra_attributes`), so `formatter`, `parenthesizer`, `command_elab`, `tactic`,
      `macro`, `init`, every `builtin_…`, `…_parser`, `…_elab`, `delab`, `app_unexpander`,
-     `positivity`, `norm_num` and any attribute nobody listed are refused; the arguments of
-     an allowed attribute must not name one of those either (`ATTR_WORDS`). Such code runs
-     at build time with the builder's rights, or changes what the checkers read. The
+     `positivity`, `norm_num` and any other attribute name nobody listed are refused there.
+     The arguments of an allowed attribute are checked only against the deny-list
+     `ATTR_WORDS`, not the allow-list, so an attribute applied through another and missing
+     from that list passes (`to_additive (attr := missing_docs_handler …)` runs code at
+     build time). Such code runs at build time with the builder's rights, or changes what
+     the checkers read. The
      other words are a fixed list: project extensions that install code under another name
      need `extra_tokens`. Allow a token for some paths with `allow` (glob → token names),
      e.g. notation in one reviewed file; the lexer refusals other than `docstring_brace`
@@ -97,10 +101,12 @@ ATTR_WORDS = (r"command_elab|term_elab|tactic|macro|init|builtin_init|builtin_\w
 # `doc_…`, `code_action_provider`, `quot_precheck`, `missing_docs_handler`,
 # `unused_variables_ignore_fn`, `server_rpc_method`, `widget_module`, `cbv_eval`, `cpass`,
 # `frameproc`, `sym_simproc`, `try_tactic`, `grind_tactic`, …; Mathlib adds `positivity`,
-# `norm_num` and other extensions). An allow-list fails closed on the attributes nobody
-# listed. The arguments of an allowed attribute are still scanned for ATTR_WORDS (an
-# attribute applied through another, as in `to_additive (attr := …)`, or an Aesop `tactic`
-# rule).
+# `norm_num` and other extensions). The allow-list fails closed on the attribute names nobody
+# listed in `@[…]` and `attribute […]`. The arguments of an allowed attribute (an attribute
+# applied through another, as in `to_additive (attr := …)`, or an Aesop `tactic` rule) are
+# only scanned for the deny-list ATTR_WORDS, which lacks several of the names above
+# (`cpass`, `missing_docs_handler`, `try_tactic`, `quot_precheck`, …): there the guard does
+# not fail closed.
 PLAIN_ATTRIBUTES = frozenset("""
     simp seval grind grind! grind? grind!? ext expose no_expose reducible irreducible
     semireducible implicit_reducible instance_reducible inline noinline macro_inline

@@ -267,10 +267,14 @@ builds the whole project. Gate compiles machine-wide, measure the slot wait
 and set the number of provers from it; rebuild and replay clean every night
 and before every seal. A landing is fast feedback, not trust: credit rests on
 the clean rebuild in a fresh clone with no shared cache, its kernel replay and
-its axiom scan (the only gate against `sorry`), the replay and the scan
-isolated from the build, in which packet code may run (another user or
-sandbox, after every process of the build is gone); without that isolation,
-credit assumes that no packet code ran during the rebuild. Follow
+its axiom scan (the only gate against `sorry`). The replay and the scan read
+the `.olean` files the build wrote: isolating them from the build (another
+user or sandbox, after every process of the build is gone) protects the
+checkers and their answers, not the build output, so credit always assumes
+that no packet code ran during the rebuild (the guard, a lint, cannot
+guarantee it). Only per-module sandboxed compiles, whose output nothing else
+can write, would remove that assumption; this repository does not provide
+them. Follow
 [`references/build-and-landing-pipeline.md`](references/build-and-landing-pipeline.md)
 (scripts in `scripts/pipeline/`, guards in `scripts/`, with the dated numbers
 of a campaign that landed about 450,000 lines, about 75,000 of them ported,
@@ -299,8 +303,8 @@ copy-on-write builds, worker discipline).
   checkers are sound only on a quiescent tree (nothing writes to it or its
   dependencies during the check) built by the base's Lean with a trusted Lake
   configuration; credit rests on the clean rebuild with the base's
-  toolchain, the kernel replay and the axiom scan, isolated from the build
-  as above. Reject a public
+  toolchain, the kernel replay and the axiom scan, on the assumption that
+  no packet code ran during the rebuild (as above). Reject a public
   name declared in two files at submission time:
   `scripts/check_duplicate_names.py`.
 - Put what is left first on the project page, compute every status, date

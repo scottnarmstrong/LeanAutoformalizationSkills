@@ -245,6 +245,34 @@ class Parsing(unittest.TestCase):
             with self.assertRaisesRegex(sc.ToolError, r"\.\./o \(outside the package"):
                 sc.check_dependencies(prod, sc.Base(directory=base), outside)
 
+    def test_dependency_tree_with_symlink(self):
+        # A symbolic link inside a compared dependency tree is the same only when both sides
+        # are links resolving to the same place; a link whose target differs, or a link on one
+        # side only, is a difference, whatever the bytes behind it.
+        with tempfile.TemporaryDirectory() as tmp:
+            prod, base = Path(tmp) / "prod", Path(tmp) / "base"
+            manifest = json.dumps({"packages": [{"type": "path", "name": "dep", "dir": "dep"}]}).encode()
+            good, evil = Path(tmp) / "good.lean", Path(tmp) / "evil.lean"
+            good.write_text("theorem t : True := trivial\n")
+            evil.write_text("theorem t : True := trivial\n")         # same bytes, other file
+            for d in (prod, base):
+                (d / "dep").mkdir(parents=True)
+                (d / "dep" / "lakefile.lean").write_text("import Lake\n")
+                (d / "dep" / "T.lean").symlink_to(good)
+            self.assertIsNone(sc.tree_difference(str(prod / "dep"), str(base / "dep")))
+            self.assertEqual(sc.check_dependencies(prod, sc.Base(directory=base), manifest),
+                             {"dep": str((base / "dep").resolve())})
+            (prod / "dep" / "T.lean").unlink()
+            (prod / "dep" / "T.lean").symlink_to(evil)
+            self.assertIn("T.lean: symbolic link",
+                          sc.tree_difference(str(prod / "dep"), str(base / "dep")) or "")
+            with self.assertRaisesRegex(sc.ToolError, r"dep \(T.lean: symbolic link\)"):
+                sc.check_dependencies(prod, sc.Base(directory=base), manifest)
+            (prod / "dep" / "T.lean").unlink()
+            shutil.copy(good, prod / "dep" / "T.lean")               # a file against a link
+            with self.assertRaisesRegex(sc.ToolError, r"dep \(T.lean: symbolic link\)"):
+                sc.check_dependencies(prod, sc.Base(directory=base), manifest)
+
     def test_base_dependency_inside_candidate(self):
         # The base's dependency directory is a link into the candidate: refused, even though
         # it is "the base's own directory".
