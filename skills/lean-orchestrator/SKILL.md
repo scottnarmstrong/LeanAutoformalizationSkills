@@ -258,7 +258,9 @@ process presence is not evidence of an upstream write. Preserve other sessions'
 files and index entries; stage explicit paths, inspect the entire staged diff,
 and use the repository's safe landing procedure.
 
-Harden the landing guards against bypass. They need: a kernel replay; a
+Harden the landing guards against bypass. They need: a kernel replay (at each
+landing or, by the owner's decision, nightly and before every seal, as in the
+pipeline below; credit then waits for it); a
 forbidden-construct lint that matches anywhere in masked code; library
 isolation by allow-list over the transitive import closure; Comparator
 Challenge placeholders resolved from `comparator.json`; and a mutation suite
