@@ -1,9 +1,10 @@
 /-
-Driver of `stmt_check.py`. It imports only `Lean` and is elaborated by its own `lean --run`
-invocation, with no project module on the search path at that time. At run time it loads the
-environment of the requested modules with `importModules` (environment extensions not loaded,
-no initializer of the loaded modules run, no project syntax parsed), and writes JSON to the
-output file named in the spec:
+Driver of `stmt_check.py` and `axiom_check.py`. It imports only `Lean` and is elaborated by its
+own `lean --run` invocation, with no project module on the search path at that time. It reads
+its spec as JSON on standard input, loads the environment of the requested modules with
+`importModules` (environment extensions not loaded, no initializer of the loaded modules run,
+no project syntax parsed), and writes one JSON object to standard output, nothing else. Both
+are pipes that the calling script opened before any module was loaded; no file is written.
 
 * `theorems`: for each requested name, its kind, universe parameters and canonical type;
 * `consts`: every constant reachable from those types, transitively through the types and
@@ -30,7 +31,6 @@ structure Spec where
   names : Array String
   projectDirs : Array String
   axioms : Bool
-  out : String
   /-- Axiom scan only: every non-internal constant declared in the imported modules. -/
   allInModules : Option Bool := none
   deriving FromJson
@@ -166,13 +166,16 @@ def run (spec : Spec) (env : Environment) : MetaM Json := do
     ("axioms", Json.mkObj axs.toList), ("complete", true)]
 
 def main (args : List String) : IO UInt32 := do
-  let [specPath] := args | IO.eprintln "usage: lean --run StmtCheckDriver.lean SPEC.json"; return 2
-  let spec ← IO.ofExcept <| (Json.parse (← IO.FS.readFile specPath)) >>= fromJson? (α := Spec)
+  let [] := args | IO.eprintln "usage: lean --run StmtCheckDriver.lean < SPEC.json"; return 2
+  let input ← (← IO.getStdin).readToEnd
+  let spec ← IO.ofExcept <| (Json.parse input) >>= fromJson? (α := Spec)
   initSearchPath spec.sysroot (spec.searchPath.toList.map System.FilePath.mk)
   -- Default arguments: environment extensions are not loaded and no initializer is run.
   let env ← importModules (spec.imports.map fun m => { module := m.toName }) {}
   let ctx : Core.Context := { fileName := "<stmt_check>", fileMap := default,
                               maxHeartbeats := 0 }
   let (j, _) ← (run spec env).run' {} {} |>.toIO ctx { env }
-  IO.FS.writeFile spec.out j.compress
+  let out ← IO.getStdout
+  out.putStr j.compress
+  out.flush
   return 0

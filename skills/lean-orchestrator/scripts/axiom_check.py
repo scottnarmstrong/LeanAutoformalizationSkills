@@ -8,15 +8,22 @@ Every non-internal constant declared in the MODULEs must depend only on the allo
 axiom can enter, so the integrator scans the changed modules (axiom_cmd
 `["python3", "PATH/axiom_check.py", "{modules}"]`); the nightly scans every module.
 
-It uses the driver of stmt_check.py (`StmtCheckDriver.lean`, same directory): the modules'
-environment is loaded with `importModules` in a separate `lean --run` process (no syntax or
-initializer of the checked modules runs), axioms come from Lean's `collectAxioms` on it, and
-the result is read from a file in a fresh random directory, never from printed output. So a
-module cannot forge its answer, unlike `#print axioms` in a file that imports it.
+First `lake build --no-build MODULE...`: a stale or missing build is a tool error (an
+`.olean` older than its source would be scanned instead of the source). Then the driver of
+stmt_check.py (`StmtCheckDriver.lean`, same directory) loads the modules' environment with
+`importModules` in a separate `lean --run` process (no syntax or initializer of the checked
+modules runs; spec and result travel on the driver's stdin and stdout, no file), and axioms
+come from Lean's `collectAxioms` on it. So a module cannot forge its answer from its own
+code, unlike `#print axioms` in a file that imports it. The scan trusts the `.olean` files it
+loads: whoever can write them can forge them, so only the clean rebuild in a fresh clone and
+its kernel replay are evidence for credit. `lake` runs in --root, so a `lakefile.lean` there
+must be a protected file.
 
 Output: `AXIOMS Module Name [extra axioms]` per offending constant, last line
 `AXIOM_CHECK: PASS (n)` (n constants scanned) or `AXIOM_CHECK: FAIL (k)`. Exit 0, 1, or 2 on a
-tool error (modules not built, unknown module).
+tool error (stale or missing build, unknown module, two modules that declare the same
+constant: the message names both and the constant). Every nonzero exit is a failure for the
+caller, never a skip.
 """
 from __future__ import annotations
 
@@ -30,6 +37,9 @@ from stmt_check import DEFAULT_AXIOMS, DRIVER, LeanSide, ToolError  # noqa: E402
 
 
 def scan(side: LeanSide, work: Path, modules: list[str]) -> dict:
+    stale = side.stale(modules)
+    if stale:
+        raise ToolError(stale)
     err, data = side.dump(work, [], modules, [], side.project_dirs, True, all_in_modules=True)
     if data is None:
         raise ToolError("the driver failed: " + err.strip()[-1500:])
@@ -64,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
         if not DRIVER.is_file():
             raise ToolError(f"missing {DRIVER.name} next to this script")
         side = LeanSide(Path(a.root).resolve(), a.lake.split(), None)
-        work = Path(tempfile.mkdtemp(prefix="axiom-check-", dir=a.tmp_dir))
+        work = Path(tempfile.mkdtemp(dir=a.tmp_dir))
         data = scan(side, work, a.modules)
     except (OSError, ValueError, ToolError) as e:
         print(f"axiom_check: {e}", file=sys.stderr)

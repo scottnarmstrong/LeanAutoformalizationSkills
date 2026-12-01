@@ -1,22 +1,38 @@
 #!/usr/bin/env python3
 """Compare the statements of a draft file with the proved theorems of the same names.
 
-    stmt_check.py [options] DRAFT.lean MODULE [MODULE ...]
+    stmt_check.py --root CANDIDATE --draft-root TRUSTED_BASE [options] DRAFT.lean MODULE [MODULE ...]
 
 DRAFT.lean holds statements with `by sorry` bodies, kept outside the package (it is not a
-`module`). Each theorem of the draft is looked up, by its full name, in the built MODULEs.
+`module`). Each theorem of the draft is looked up, by its full name, in the built MODULEs of
+the package at --root (the candidate: a prover's or the integrator's tree).
 
-How it runs (no output of the checked modules is ever read):
+Trust. Compiling the draft runs the code of every module the draft imports: their
+initializers, macros, elaborators and notation. That package must be trusted, so the draft is
+elaborated in --draft-root, a checkout of the trusted base revision, built. --draft-root is
+required, and it must be a different package from --root, with no build directory of --root
+on its search path. Only when the production package is itself the trusted base (a reviewed
+commit, nothing unreviewed in the tree) may it be named with
+--production-root-is-trusted-base instead; this flag is not accepted from a --config file.
+With a candidate as --root and no separate base, a candidate initializer could rewrite any
+file of the check, and its macros could change how the draft is read.
 
-  1. The draft is compiled to a transient `.olean` with the `lean` of the draft package
-     (`--draft-root`, default `--root`). Only its error lines are read.
-  2. The driver `StmtCheckDriver.lean` (next to this script; it imports only `Lean`) is
+How it runs:
+
+  1. `lake build --no-build MODULE...` in --root: a stale or missing build is MODULE_ERRORS
+     (an `.olean` older than its source would be checked instead of the source).
+  2. The draft is compiled to a transient `.olean` in a fresh directory with the `lean` of
+     the draft package. Only its error lines are read.
+  3. The driver `StmtCheckDriver.lean` (next to this script; it imports only `Lean`) is
      elaborated by its own `lean --run`, with no project module on the search path. At run
      time it loads each side's environment with `importModules`: no project syntax is
      parsed, no initializer of the loaded modules runs, environment extensions are not
-     loaded. It writes JSON to a file in a fresh random directory; that file is the only
-     result read. Axioms come from Lean's own `collectAxioms` on that environment, which
-     then walks every body (no axiom list stored in an `.olean` is used).
+     loaded. Its spec goes in on standard input and its JSON result comes back on standard
+     output, both pipes opened by this script before any module is loaded; no spec or
+     result file exists, so nothing else can read or rewrite them. Its working directory is
+     a separate private temporary directory, never shown to the draft compile. Axioms come
+     from Lean's own `collectAxioms` on that environment, which walks every body (no axiom
+     list stored in an `.olean` is used).
   3. Comparison. For each theorem: kind, universe parameters and canonical type; then, for
      every constant reachable from the type (transitively through definition types and
      values, constructor types, so structure fields too):
@@ -33,12 +49,14 @@ How it runs (no output of the checked modules is ever read):
      side only), binder names become `x`, metadata is dropped; binder kinds and universe
      parameters are kept. So MATCH means: equal types up to proofs, built from equal
      definitions, under the same dependencies.
-  4. The axioms of every production theorem must stay within the allowed axioms.
+  5. The axioms of every production theorem must stay within the allowed axioms.
 
-Limits. The draft's elaboration uses the notation and elaborators of the modules it
-imports: for adversarial use, elaborate drafts in a checkout of the trusted base revision
-(`--draft-root`), not in the candidate. A MATCH says nothing about the proof beyond its
-axioms; the kernel replay of a clean build is the evidence.
+Limits. The check trusts the `.olean` files it loads (they are up to date with their
+sources, step 1, but whoever can write them can forge them): only the clean rebuild in a
+fresh clone and its kernel replay are evidence. `lake` runs in --root (steps 1 and 3), so a
+`lakefile.lean` there is code that runs: it must be byte-identical to the one of
+--draft-root (checked; a `lakefile.toml` runs nothing). A MATCH says nothing about the proof
+beyond its axioms.
 
 Output, one line per theorem: MATCH, DIFFERENT (with the first difference), NOT_PROVED,
 NO_STATEMENT, AXIOMS, AXIOMS_MISSING; DRAFT_ERRORS or MODULE_ERRORS for the whole run; last
@@ -48,7 +66,9 @@ error.
 Options (a --config JSON file may set the same keys: lake_cmd, allowed_axioms, tmp_dir,
 root, draft_root, project_dirs; command-line values win):
   --root DIR            Lean package of the production modules (default: current directory)
-  --draft-root DIR      Lean package in which the draft is elaborated (default: --root)
+  --draft-root DIR      the trusted base package in which the draft is elaborated (required)
+  --production-root-is-trusted-base
+                        elaborate the draft in --root itself; only for a reviewed tree
   --project-dir DIR     an `.olean` directory whose constants are compared by content
                         (repeatable; default: ROOT/.lake/build/lib/lean of each side)
   --only a,b / --skip a,b   select theorems by full or short name
@@ -56,7 +76,7 @@ root, draft_root, project_dirs; command-line values win):
   --lake CMD            default "lake" (split on spaces); used only for `lake env`
   --tmp-dir DIR         where the transient files go (default: system temp)
 
-Needs the package's modules built (`lake build MODULE...`); builds nothing.
+Needs the modules built (`lake build MODULE...`) in both packages; builds nothing.
 """
 from __future__ import annotations
 
@@ -264,11 +284,21 @@ def check(draft_text: str, modules: list[str], names: list[str], backend, allowe
     return lines, bad
 
 
+CLASH = re.compile(r"import (\S+) failed, environment already contains '([^']+)' from (\S+)")
+
+
+def clash(stderr: str) -> str | None:
+    """Lean's error for two imported modules that declare the same constant, restated."""
+    m = CLASH.search(stderr)
+    return (f"modules {m.group(3)} and {m.group(1)} both declare {m.group(2)}; they cannot be "
+            f"imported together" if m else None)
+
+
 class LeanSide:
     """The `lean`, sysroot and search path of one Lean package, from `lake env`."""
 
     def __init__(self, root: Path, lake: list[str], project_dirs: list[str] | None):
-        self.root = root
+        self.root, self.lake = root, lake
         try:
             p = subprocess.run([*lake, "env"], cwd=root, capture_output=True, text=True,
                                errors="replace")
@@ -285,34 +315,50 @@ class LeanSide:
         dirs = project_dirs or [str(root / ".lake" / "build" / "lib" / "lean")]
         self.project_dirs = [os.path.realpath(x) for x in dirs]
 
-    def dump(self, work: Path, extra_path: list[str], imports: list[str], names: list[str],
+    def stale(self, modules: list[str]) -> str | None:
+        """None if `lake build --no-build MODULE...` says the build is up to date; else why not."""
+        try:
+            p = subprocess.run([*self.lake, "build", "--no-build", *modules], cwd=self.root,
+                               capture_output=True, text=True, errors="replace")
+        except OSError as e:
+            raise ToolError(f"cannot run {self.lake[0]}: {e}")
+        if p.returncode == 0:
+            return None
+        return (f"stale build: `lake build --no-build` exit {p.returncode} in {self.root}: "
+                + " ".join((p.stdout + p.stderr).split())[-300:])
+
+    def dump(self, cwd: Path, extra_path: list[str], imports: list[str], names: list[str],
              project_dirs: list[str], axioms: bool, all_in_modules: bool = False
              ) -> tuple[str, dict | None]:
-        out = work / (secrets.token_hex(16) + ".json")
-        spec = work / (secrets.token_hex(16) + ".spec")
-        spec.write_text(json.dumps({
+        """Run the driver: spec on its stdin, result from its stdout (pipes, no files)."""
+        spec = json.dumps({
             "sysroot": self.sysroot, "searchPath": self.path + extra_path, "imports": imports,
-            "names": names, "projectDirs": project_dirs, "axioms": axioms, "out": str(out),
-            "allInModules": all_in_modules}))
+            "names": names, "projectDirs": project_dirs, "axioms": axioms,
+            "allInModules": all_in_modules})
         env = {k: v for k, v in os.environ.items() if k not in ("LEAN_PATH", "LEAN_SRC_PATH")}
-        p = subprocess.run([self.lean, "--run", str(DRIVER), str(spec)], cwd=work, env=env,
+        p = subprocess.run([self.lean, "--run", str(DRIVER)], cwd=cwd, env=env, input=spec,
                            capture_output=True, text=True, errors="replace")
         try:
-            data = json.loads(out.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return (p.stderr + p.stdout)[-2000:] or f"driver exit {p.returncode}", None
-        if p.returncode or not data.get("complete"):
-            return (p.stderr + p.stdout)[-2000:], None
+            data = json.loads(p.stdout)
+        except ValueError:
+            data = None
+        if p.returncode or not isinstance(data, dict) or data.get("complete") is not True:
+            return clash(p.stderr) or p.stderr[-2000:] or f"driver exit {p.returncode}", None
         return "", data
 
 
 class Backend:
+    """Two unrelated temporary directories with random names: `work` holds the draft and its
+    `.olean` (the draft compile sees it); `private` is only the driver's working directory."""
+
     def __init__(self, prod: LeanSide, draft: LeanSide, tmp_dir: str | None):
         self.p, self.d = prod, draft
-        self.work = Path(tempfile.mkdtemp(prefix="stmt-check-", dir=tmp_dir))
+        self.work = Path(tempfile.mkdtemp(dir=tmp_dir))
+        self.private = Path(tempfile.mkdtemp(dir=tmp_dir))
 
     def close(self):
         shutil.rmtree(self.work, ignore_errors=True)
+        shutil.rmtree(self.private, ignore_errors=True)
 
     def draft(self, text: str, names: list[str]):
         mod = "StmtCheckDraft" + secrets.token_hex(8)
@@ -325,12 +371,36 @@ class Backend:
         out = p.stdout + p.stderr
         if p.returncode or errors_of(out):
             return out or f"lean exit {p.returncode}", mod, None
-        err, data = self.d.dump(self.work, [str(self.work)], [mod], names,
+        err, data = self.d.dump(self.private, [str(self.work)], [mod], names,
                                 self.d.project_dirs + [os.path.realpath(self.work)], False)
         return out + err, mod, data
 
     def prod(self, modules: list[str], names: list[str]):
-        return self.p.dump(self.work, [], modules, names, self.p.project_dirs, True)
+        stale = self.p.stale(modules)
+        if stale:
+            return stale, None
+        return self.p.dump(self.private, [], modules, names, self.p.project_dirs, True)
+
+
+def trust_roots(root: Path, draft_root: Path) -> None:
+    """Before any `lake` runs in --root: the two packages differ, and a `lakefile.lean` of
+    --root (code that lake runs) is the trusted base's."""
+    if os.path.realpath(draft_root) == os.path.realpath(root):
+        raise ToolError("--draft-root is the production package; name a built checkout of the "
+                        "trusted base (or pass --production-root-is-trusted-base for a reviewed tree)")
+    pl, dl = root / "lakefile.lean", draft_root / "lakefile.lean"
+    if pl.exists() and (not dl.exists() or pl.read_bytes() != dl.read_bytes()):
+        raise ToolError("the production package has a lakefile.lean that differs from the trusted "
+                        "base's; lake would run it")
+
+
+def trust_paths(prod: LeanSide, draft: LeanSide) -> None:
+    """The draft compile must not see the production build."""
+    build = {os.path.realpath(x) for x in prod.project_dirs}
+    build.add(os.path.realpath(prod.root / ".lake" / "build" / "lib" / "lean"))
+    shared = sorted(build & {os.path.realpath(x) for x in draft.path})
+    if shared:
+        raise ToolError(f"the draft package's search path contains the production build {shared[0]}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -340,6 +410,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--config")
     ap.add_argument("--root")
     ap.add_argument("--draft-root")
+    ap.add_argument("--production-root-is-trusted-base", action="store_true")
     ap.add_argument("--project-dir", action="append")
     ap.add_argument("--only", default="")
     ap.add_argument("--skip", default="")
@@ -359,7 +430,16 @@ def main(argv: list[str] | None = None) -> int:
         allowed = (a.allowed_axioms.split(",") if a.allowed_axioms is not None
                    else cfg.get("allowed_axioms", list(DEFAULT_AXIOMS)))
         root = Path(a.root or cfg.get("root") or ".").resolve()
-        draft_root = Path(a.draft_root or cfg.get("draft_root") or root).resolve()
+        given = a.draft_root or cfg.get("draft_root")
+        if a.production_root_is_trusted_base:
+            if given and Path(given).resolve() != root:
+                raise ToolError("--production-root-is-trusted-base and a different --draft-root")
+            draft_root = root
+        elif not given:
+            raise ToolError("--draft-root (a built checkout of the trusted base) is required; the "
+                            "draft compile runs the code of the modules it imports")
+        else:
+            draft_root = Path(given).resolve()
         project_dirs = a.project_dir or cfg.get("project_dirs")
         tmp_dir = a.tmp_dir or cfg.get("tmp_dir") or os.environ.get("STMT_CHECK_TMP") or None
         text = Path(a.draft).read_text(encoding="utf-8")
@@ -369,8 +449,13 @@ def main(argv: list[str] | None = None) -> int:
             raise ToolError("no theorems selected in the draft")
         if not DRIVER.is_file():
             raise ToolError(f"missing {DRIVER.name} next to this script")
-        prod = LeanSide(root, lake, project_dirs)
-        draft = prod if draft_root == root else LeanSide(draft_root, lake, project_dirs)
+        if a.production_root_is_trusted_base:
+            draft = prod = LeanSide(root, lake, project_dirs)
+        else:
+            trust_roots(root, draft_root)
+            draft = LeanSide(draft_root, lake, project_dirs)
+            prod = LeanSide(root, lake, project_dirs)
+            trust_paths(prod, draft)
         backend = Backend(prod, draft, tmp_dir)
         lines, bad = check(text, a.modules, names, backend, allowed)
     except (OSError, ValueError, ToolError) as e:

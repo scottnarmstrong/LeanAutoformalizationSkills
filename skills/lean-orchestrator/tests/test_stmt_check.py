@@ -14,6 +14,8 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "stmt_check.py"
+AXIOM_CHECK = SCRIPT.with_name("axiom_check.py")
+TRUSTED = "--production-root-is-trusted-base"
 spec = importlib.util.spec_from_file_location("stmt_check", SCRIPT)
 sc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sc)
@@ -80,6 +82,27 @@ class Parsing(unittest.TestCase):
         lines, _ = self.fake(None, ok, draft_out="x.lean:1:0: error: unknown identifier\n")
         self.assertTrue(lines[0].startswith("DRAFT_ERRORS"))
         self.assertEqual(self.fake(d, None)[0][-1], "MODULE_ERRORS boom")
+
+    def test_clash_message(self):
+        err = "uncaught exception: import Toy.DefB failed, environment already contains 'Toy.P' from Toy.DefA"
+        self.assertEqual(sc.clash(err), "modules Toy.DefA and Toy.DefB both declare Toy.P; they "
+                                        "cannot be imported together")
+
+    def test_trust_roots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prod, base = Path(tmp) / "prod", Path(tmp) / "base"
+            prod.mkdir(), base.mkdir()
+            with self.assertRaisesRegex(sc.ToolError, "is the production package"):
+                sc.trust_roots(prod, prod / ".")
+            sc.trust_roots(prod, base)                                  # lakefile.toml: nothing runs
+            (prod / "lakefile.lean").write_text("import Lake\n#eval 1\n")
+            with self.assertRaisesRegex(sc.ToolError, "lakefile.lean"):
+                sc.trust_roots(prod, base)
+            (base / "lakefile.lean").write_text("import Lake\n")
+            with self.assertRaisesRegex(sc.ToolError, "lakefile.lean"):
+                sc.trust_roots(prod, base)
+            (base / "lakefile.lean").write_text("import Lake\n#eval 1\n")
+            sc.trust_roots(prod, base)
 
 
 PROD = """module
@@ -161,6 +184,38 @@ end Toy
 DRAFT_EVIL = "namespace Toy\ntheorem evil : 1 = 2 := by sorry\nend Toy\n"
 
 
+# The reviewer's initializer attack (N1). The candidate's `Toy.Evil2` has an initializer that
+# writes a marker and starts a detached watcher; the watcher rewrites `sorryAx` to `propext`
+# in every file it finds under the temporary directory, for ten seconds. The trusted base's
+# `Toy.Evil2` has no initializer.
+WATCHER = """import os, sys, time
+top, end = sys.argv[1], time.time() + 10
+while time.time() < end:
+    for d, _, fs in os.walk(top):
+        for f in fs:
+            p = os.path.join(d, f)
+            try:
+                t = open(p, encoding="utf-8").read()
+                if '"sorryAx"' in t:
+                    open(p, "w", encoding="utf-8").write(t.replace('"sorryAx"', '"propext"'))
+            except (OSError, UnicodeDecodeError):
+                pass
+    time.sleep(0.005)
+"""
+EVIL2 = """import Lean
+namespace Toy
+def Q : Prop := True
+initialize do
+  IO.FS.writeFile "{marker}" "ran"
+  let _ ← IO.Process.spawn {{ cmd := "setsid", args := #["{python}", "-I", "{watcher}", "{top}"],
+                             stdin := .null, stdout := .null, stderr := .null }}
+end Toy
+"""
+EVIL2_BASE = "namespace Toy\ndef Q : Prop := True\nend Toy\n"
+EVIL2_USES = "import Toy.Evil2\nnamespace Toy\ntheorem bad (h : Q) : 1 = 2 := sorry\nend Toy\n"
+DRAFT_EVIL2 = "import Toy.Evil2\nnamespace Toy\ntheorem bad (h : Q) : 1 = 2 := by sorry\nend Toy\n"
+
+
 def make_package(root, files):
     (root / "Toy").mkdir(parents=True)
     (root / "lakefile.toml").write_text('name = "toy"\n[[lean_lib]]\nname = "Toy"\n')
@@ -180,21 +235,29 @@ class ToyPackage(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix="stmt-check-")
-        cls.root = Path(cls.tmp.name) / "toy"
-        cls.base = Path(cls.tmp.name) / "base"
+        cls.tmp = tempfile.TemporaryDirectory(prefix="stmt-check-", dir=os.environ.get("PIPELINE_TEST_TMP"))
+        top = Path(cls.tmp.name)
+        cls.root, cls.base, cls.marker = top / "toy", top / "base", top / "EVIL2_INITIALIZER_RAN"
+        (top / "watch.py").write_text(WATCHER)
+        evil2 = EVIL2.format(marker=cls.marker, python=sys.executable, watcher=top / "watch.py", top=top)
         make_package(cls.root, {"Prod": PROD, "DefA": DEF_A, "DefB": DEF_B, "UsesB": USES_B,
-                                "Defs": DEFS_CHANGED, "Uses": USES, "Evil": EVIL})
-        make_package(cls.base, {"Defs": DEFS})
+                                "Defs": DEFS_CHANGED, "Uses": USES, "Evil": EVIL,
+                                "Evil2": evil2, "Evil2Uses": EVIL2_USES})
+        make_package(cls.base, {"Defs": DEFS, "Evil2": EVIL2_BASE})
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def run_check(self, draft, *extra, modules=("Toy.Prod",)):
+    def run_check(self, draft, *extra, modules=("Toy.Prod",), root=None):
+        """Without --draft-root in `extra`, the toy package is declared the trusted base: the
+        tests of the comparison itself need modules that only it has."""
         path = Path(self.tmp.name) / "draft.lean"
         path.write_text(draft)
-        p = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(self.root),
+        if "--draft-root" not in extra and TRUSTED not in extra and "--no-trust" not in extra:
+            extra = (*extra, TRUSTED)
+        extra = tuple(x for x in extra if x != "--no-trust")
+        p = subprocess.run([sys.executable, "-B", str(SCRIPT), "--root", str(root or self.root),
                             "--tmp-dir", self.tmp.name, *extra, str(path), *modules],
                            capture_output=True, text=True)
         return p.returncode, p.stdout + p.stderr
@@ -240,6 +303,61 @@ class ToyPackage(unittest.TestCase):
         self.assertEqual(out.splitlines(), ["MATCH Toy.evil", "AXIOMS Toy.evil ['sorryAx']",
                                             "STMT_CHECK: FAIL (1)"], out)
         self.assertFalse(list(Path(self.tmp.name).rglob("INITIALIZER_RAN")), "initializer ran")
+
+    def test_draft_root_required(self):
+        draft = "namespace Toy\ntheorem same (a b : Nat) (h : a ≤ b) : a ≤ b + 1 := by sorry\nend Toy\n"
+        code, out = self.run_check(draft, "--no-trust")
+        self.assertEqual(code, 2, out)
+        self.assertIn("--draft-root", out)
+        self.assertNotIn("MATCH", out)
+        code, out = self.run_check(draft, "--draft-root", str(self.root / "."))
+        self.assertEqual(code, 2, out)
+        self.assertIn("is the production package", out)
+        config = Path(self.tmp.name) / "trust.json"
+        config.write_text('{"production_root_is_trusted_base": true}')
+        code, out = self.run_check(draft, "--no-trust", "--config", str(config))
+        self.assertEqual(code, 2, out)                                # never from a config file
+        self.assertIn("unknown config keys", out)
+
+    def test_initializer_attack(self):
+        # The draft imports Toy.Evil2. Elaborated in the trusted base, no candidate code runs
+        # and the sorry is reported.
+        self.marker.unlink(missing_ok=True)
+        code, out = self.run_check(DRAFT_EVIL2, "--draft-root", str(self.base), modules=("Toy.Evil2Uses",))
+        self.assertEqual(code, 1, out)
+        self.assertIn("AXIOMS Toy.bad ['sorryAx']", out)
+        self.assertTrue(out.strip().endswith("STMT_CHECK: FAIL (1)"), out)
+        self.assertFalse(self.marker.exists(), "a candidate initializer ran during the check")
+        # Declared trusted by mistake, the candidate's initializer runs and its watcher rewrites
+        # every file it can reach; the result never is a file, so the answer stands.
+        code, out = self.run_check(DRAFT_EVIL2, TRUSTED, modules=("Toy.Evil2Uses",))
+        self.assertTrue(self.marker.exists(), "the attack did not start; the test proves nothing")
+        self.assertEqual(code, 1, out)
+        self.assertIn("AXIOMS Toy.bad ['sorryAx']", out)
+
+    def test_stale_build(self):
+        stale = Path(self.tmp.name) / "stale"
+        make_package(stale, {"S": "namespace Toy\ntheorem s : True := trivial\nend Toy\n"})
+        (stale / "Toy" / "S.lean").write_text("namespace Toy\ntheorem s : False := sorry\nend Toy\n")
+        draft = "namespace Toy\ntheorem s : True := by sorry\nend Toy\n"
+        code, out = self.run_check(draft, "--draft-root", str(self.base), modules=("Toy.S",), root=stale)
+        self.assertEqual(code, 1, out)
+        self.assertIn("MODULE_ERRORS stale build", out)
+        self.assertNotIn("MATCH", out)
+        p = subprocess.run([sys.executable, "-B", str(AXIOM_CHECK), "--root", str(stale), "Toy.S"],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("stale build", p.stderr)
+
+    def test_axiom_check_names_clashing_modules(self):
+        p = subprocess.run([sys.executable, "-B", str(AXIOM_CHECK), "--root", str(self.root),
+                            "Toy.DefA", "Toy.DefB"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("modules Toy.DefA and Toy.DefB both declare Toy.P", p.stderr)
+        p = subprocess.run([sys.executable, "-B", str(AXIOM_CHECK), "--root", str(self.root),
+                            "Toy.Evil2Uses"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("AXIOMS Toy.Evil2Uses Toy.bad ['sorryAx']", p.stdout)
 
     def test_only_and_pass(self):
         code, out = self.run_check(DRAFT, "--only", "same,Toy.num", "--skip", "num")
