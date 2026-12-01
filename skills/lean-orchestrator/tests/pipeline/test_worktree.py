@@ -53,6 +53,14 @@ class WorktreeTest(unittest.TestCase):
             (self.root / "bad.json").write_text(json.dumps(content))
             with self.assertRaises(W.PipelineError):
                 W.Config(self.root / "bad.json")
+        # approvals inside a place that provers or packets can write
+        good = json.loads((self.root / "config.json").read_text())
+        for inside in ("wt/approvals", "queue", "queue/a", "int/x", "$TOY_ROOT/repo/approvals"):
+            (self.root / "bad.json").write_text(json.dumps({**good, "approvals_dir": inside}))
+            with self.assertRaisesRegex(W.PipelineError, "approvals_dir lies inside"):
+                W.Config(self.root / "bad.json")
+        (self.root / "ok.json").write_text(json.dumps({**good, "approvals_dir": "approvals"}))
+        self.assertEqual(W.Config(self.root / "ok.json").approvals_dir, self.root / "approvals")
 
     def test_new_links_packages_and_remove_keeps_them(self):
         path = W.cmd_new(self.cfg, "p1", None)

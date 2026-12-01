@@ -298,6 +298,25 @@ class LandTest(unittest.TestCase):
         with self.assertRaisesRegex(W.PipelineError, "approvals_dir"):
             L.submit(W.Config(self.config), "g", ["lean/scripts"], "s", policy=True)
 
+    def test_symlinks_refused(self):
+        outside = self.root / "outside.lean"
+        outside.write_text("theorem t : 1 = 2 := sorry\n")
+        tree = self.work("ln", {"lean/Toy/Mine.lean": "def mine := 1\n"}, submit=False)
+        (tree / "lean/Toy/Link.lean").symlink_to(outside)
+        with self.assertRaisesRegex(W.PipelineError, r"symbolic links:\s+lean/Toy/Link.lean"):
+            L.submit(self.cfg, "ln", ["lean/Toy"], "s")
+        # a queue entry written past submit (which committed the link): load() refuses it too
+        self.assertEqual(W.git(tree, "ls-tree", "HEAD", "lean/Toy/Link.lean").split()[0], "120000")
+        tip = W.git(tree, "rev-parse", "HEAD")
+        self.cfg.queue_dir.mkdir(parents=True, exist_ok=True)
+        entry = self.cfg.queue_dir / f"{time.time_ns()}-ln.json"
+        entry.write_text(json.dumps({"name": "ln", "tip": tip, "owned": ["lean/Toy"], "summary": "s",
+                                     "submitted_ns": time.time_ns()}))
+        before = self.tip()
+        self.land()
+        self.assertEqual(self.tip(), before)
+        self.assertIn("symbolic links", self.entries("rejected")["ln"]["reason"])
+
     def test_required_review(self):
         cfg = json.loads(self.config.read_text())
         self.config.write_text(json.dumps({**cfg, "require_review": True}))

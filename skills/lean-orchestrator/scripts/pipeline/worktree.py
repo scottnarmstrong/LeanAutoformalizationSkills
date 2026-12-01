@@ -59,6 +59,12 @@ class Config:
                 raise PipelineError(f"config {path}: unset environment variable in {key}: {values[key]}")
             values[key] = (path.parent / values[key]).resolve()
         self.__dict__.update(values)
+        if self.approvals_dir:
+            for key in ("worktree_root", "queue_dir", "integration_worktree", "repo"):
+                place = Path(values[key])
+                if self.approvals_dir == place or place in self.approvals_dir.parents:
+                    raise PipelineError(f"config {path}: approvals_dir lies inside {key}, where "
+                                        "provers or packets can write; keep it apart")
         self.package_dir = self.package_dir.strip("/")
         if self.package_dir == ".":
             self.package_dir = ""
@@ -100,6 +106,15 @@ def is_ancestor(cwd: Path, old: str, new: str) -> bool:
 def diff_files(cwd: Path, old: str, new: str) -> list[str]:
     out = run_git(cwd, "diff", "--name-only", "--no-renames", "-z", old, new).stdout
     return [f for f in out.split("\0") if f]
+
+
+def symlinks_in(cwd: Path, commit: str, files: list[str]) -> list[str]:
+    """The files that are symbolic links (mode 120000) in `commit`."""
+    found = []
+    for k in range(0, len(files), 500):
+        out = run_git(cwd, "ls-tree", "-z", commit, "--", *files[k:k + 500]).stdout
+        found += [e.split("\t", 1)[1] for e in out.split("\0") if e.startswith("120000 ")]
+    return sorted(found)
 
 
 def dirty_files(cwd: Path) -> list[str]:

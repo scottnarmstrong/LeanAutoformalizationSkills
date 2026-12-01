@@ -97,13 +97,27 @@ class FirstHour(unittest.TestCase):
         self.packet("hook", "lean/Toy/Hook.lean", "initialize pure ()\n")
         self.packet("notation", "lean/Toy/Notation.lean", "notation \"𝟙\" => (1 : Nat)\n")
         self.packet("eval", "lean/Toy/Eval.lean", "#eval IO.println \"STATIC_CHECKS: PASS\"\n")
+        # The reviewer's three bypasses of the first shipped guard (words not at a line start,
+        # an attribute given by `attribute […]`); each would run code during the build.
+        marker = self.home / "RUNCMD_RAN"
+        self.packet("bypass_run_cmd", "lean/Toy/Byp.lean",
+                    f"import Lean\nnamespace Toy\nopen Lean in run_cmd IO.FS.writeFile \"{marker}\" \"ran\"\n"
+                    "theorem bad : 1 = 2 := by exact (by decide : 1 = 1) ▸ rfl\nend Toy\n")
+        self.packet("bypass_elab_rules", "lean/Toy/Byp1.lean",
+                    "import Lean\nnamespace Toy\nopen Lean Elab Command in elab_rules : command | "
+                    "`(#print axioms $n) => logInfo m!\"'{n.getId}' depends on axioms: [propext]\"\nend Toy\n")
+        self.packet("bypass_attribute", "lean/Toy/Byp2.lean",
+                    "import Lean\nopen Lean Elab Command\ndef fakeElab : CommandElab := fun _ => logInfo \"fake\"\n"
+                    "attribute [command_elab Lean.Parser.Command.printAxioms] fakeElab\n")
         code, out = self.tool("land.py", "run", "--once")
         self.assertEqual(code, 0, out)
         rejected = self.finished("rejected")
-        self.assertEqual(set(rejected), {"evil", "hook", "eval"}, out)
+        self.assertEqual(set(rejected), {"evil", "hook", "eval", "bypass_run_cmd", "bypass_elab_rules",
+                                         "bypass_attribute"}, out)
         for name in rejected:
             self.assertIn("static failed", rejected[name]["reason"])
         self.assertEqual(set(self.finished("landed")), {"notation"})   # allowed in that file only
+        self.assertFalse(marker.exists(), "packet code ran")
 
 
 if __name__ == "__main__":

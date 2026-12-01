@@ -27,7 +27,8 @@ the lakefile, manifest, toolchain, .gitignore, frozen files or the frozen manife
 at submission unless the packet asks for review with --policy; the integrator lands such a
 packet only when approvals_dir holds `<tip>.policy` reading `POLICY_OK NAME TIP`.  With
 require_review, every packet also needs `<tip>.review` reading `REVIEW_OK NAME TIP`.  A packet
-without its approval waits in the queue.  The flags in a queue entry are never trusted.
+without its approval waits in the queue.  The flags in a queue entry are never trusted.  A
+packet that adds or changes a symbolic link is refused (its target can change after the scan).
 
 Trust.  The approvals, the queue and the integration worktree must not be writable by
 provers: run the integrator and the approvals as another user, and let provers submit through
@@ -56,7 +57,7 @@ from pathlib import Path
 
 from worktree import (Config, PipelineError, add_config_argument, clean_owned, diff_files,
                       dirty_files, existing_worktree, git, is_ancestor, link_packages, load_config,
-                      run_git, under)
+                      run_git, symlinks_in, under)
 
 CANDIDATE = "land/candidate"
 MANIFEST = "frozen-anchors.json"
@@ -384,6 +385,9 @@ def submit(cfg: Config, name: str, owned: list[str], summary: str, interface: bo
     tip = git(tree, "rev-parse", "HEAD")
     if not diff_files(tree, base, tip):
         raise PipelineError(f"nothing to submit: no net change relative to {cfg.branch}")
+    links = symlinks_in(tree, tip, diff_files(tree, base, tip))
+    if links:
+        raise PipelineError("refused: symbolic links:\n  " + "\n  ".join(links[:30]))
     older = [p for p in queued(cfg) if p.name.split("-", 1)[1] == f"{name}.json"]
     stamp = time.time_ns()
     entry = cfg.queue_dir / f"{stamp}-{name}.json"
@@ -616,8 +620,11 @@ class Integrator:
                 packet.modules = frozenset(filter(None, (module_of(self.cfg, f) for f in packet.files)))
                 outside = [f for f in packet.files if not under(f, owned)]
                 guarded = protected_files(self.cfg, self.cfg.repo, list(packet.files), (base,))
+                links = symlinks_in(self.cfg.repo, tip, list(packet.files))
                 if outside:
                     invalid.append((packet, f"changes outside the owned paths: {outside[:10]}"))
+                elif links:
+                    invalid.append((packet, f"symbolic links: {links[:10]}"))
                 elif guarded and not self.cfg.approvals_dir:
                     invalid.append((packet, "protected files changed and the config has no "
                                             f"approvals_dir: {guarded[:10]}"))
