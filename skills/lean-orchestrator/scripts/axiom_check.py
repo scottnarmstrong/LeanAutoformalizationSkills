@@ -8,32 +8,47 @@
 Every non-internal constant declared in the MODULEs must depend only on the allowed axioms
 (default propext, Classical.choice, Quot.sound). A changed declaration is the only way a new
 axiom can enter, so the integrator scans the changed modules (axiom_cmd
-`["python3", "PATH/axiom_check.py", "--trusted-rev", "{base}", "{modules}"]`); the nightly
+`["python3", "PATH/axiom_check.py", "--toolchain", "TOOLCHAIN", "--trusted-rev", "{base}",
+"{modules}"]`, TOOLCHAIN the trusted toolchain directory, so that no toolchain is looked up
+through git); the nightly
 scans every module of the reviewed tree (`--production-root-is-trusted-base`).
 
 What the scan is worth. It is sound only on a tree built by the trusted base's Lean with a
-trusted Lake configuration, and it trusts the `.olean` files it loads: whoever can write them
-can forge them. For credit, only the scan on the clean rebuild in a fresh clone (with the
-base's toolchain), next to its kernel replay, counts; on a prover's or the integrator's tree
-it is fast feedback.
+trusted Lake configuration, it trusts the `.olean` files it loads (whoever can write them can
+forge them), and it requires that nothing writes to the tree or its dependency directories
+while it runs (check a quiescent checkout; see stmt_check.py, Limits). It is the only gate
+against `sorry`: the kernel replay accepts `sorryAx`, an axiom. For credit, only the scan on
+the clean rebuild in a fresh clone (with the base's toolchain), next to its kernel replay,
+counts, and only when the replay and the scan are isolated from the build: packet code may run
+during the build (the static guard is a lint), with the rights of the user that builds, and
+could rewrite this script, its driver or its answer. So the nightly builds in a sandbox (its
+own user or container, no network), runs the replay and this scan only after every process of
+the build is gone, as another user with read-only access to the build output, a private
+TMPDIR, and the checkers, toolchain and results not writable by the build's user; a campaign
+that cannot provide this credits only on the stated assumption that no packet code ran during
+the rebuild. On a prover's or the integrator's tree the scan is fast feedback.
 
-The trust checks of stmt_check.py come first, before any tool runs in --root (exit 2 on a
-refusal): the four Lake/elan files (`lakefile.lean`, `lakefile.toml`, `lake-manifest.json`,
-`lean-toolchain`) must be byte-identical to the trusted base's, given as a checkout
+The trust checks of stmt_check.py come first, before any tool runs (exit 2 on a refusal): the
+four Lake/elan files (`lakefile.lean`, `lakefile.toml`, `lake-manifest.json`,
+`lean-toolchain`) must be regular files, byte-identical to the trusted base's, given as a checkout
 (--trusted-base) or as a full commit id read with `git cat-file` in --root's repository
 (--trusted-rev; the integrator passes its verified commit as `{base}`); every dependency
 directory must be the base's own directory outside --root or (with --trusted-base) a
-byte-identical copy, and with --trusted-rev it must lie outside --root; the driver must lie
-outside --root and have its recorded SHA-256. `lean` and `lake` are the base's, by absolute
+byte-identical copy with no FIFO, socket or device in it, and with --trusted-rev it must lie
+outside --root; the driver must lie outside --root and have its recorded SHA-256. git runs
+with replace refs ignored (GIT_NO_REPLACE_OBJECTS=1). Lake then runs in a private staged copy
+of --root holding the compared bytes and the accepted dependency directories (with
+--production-root-is-trusted-base, in --root itself). `lean` and `lake` are the base's, by absolute
 path (--toolchain, else `lean --print-prefix` in the trusted base, or in a scratch directory
 holding the commit's `lean-toolchain`); LEAN_* and LAKE_* are removed from the environment
 and ELAN_TOOLCHAIN is set to that toolchain.
 
-Then `lake -R build --no-build MODULE...`: a stale or missing build is a tool error (an
+Then `lake -R build --no-build MODULE...` there: a stale or missing build is a tool error (an
 `.olean` older than its source would be scanned instead of the source). Then the driver of
 stmt_check.py (`StmtCheckDriver.lean`, same directory) loads the modules' environment with
-`importModules` in a separate `lean --run` process (no syntax or initializer of the checked
-modules runs; spec and result travel on the driver's stdin and stdout, no file), and axioms
+`importModules` in a separate `lean --stdin --run` process (no syntax or initializer of the
+checked modules runs; the verified driver source travels on its stdin, the spec as its
+argument and the result on its stdout, no file), and axioms
 come from Lean's `collectAxioms` on it. So a module cannot forge its answer from its own
 code, unlike `#print axioms` in a file that imports it.
 

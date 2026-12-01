@@ -1,10 +1,12 @@
 /-
 Driver of `stmt_check.py` and `axiom_check.py`. It imports only `Lean` and is elaborated by its
-own `lean --run` invocation, with no project module on the search path at that time. It reads
-its spec as JSON on standard input, loads the environment of the requested modules with
-`importModules` (environment extensions not loaded, no initializer of the loaded modules run,
-no project syntax parsed), and writes one JSON object to standard output, nothing else. Both
-are pipes that the calling script opened before any module was loaded; no file is written.
+own `lean --stdin --run` invocation (its source comes on standard input, from the bytes whose
+hash the calling script checked; no copy of it is written to disk), with no project module on
+the search path at that time. It reads its spec as JSON from its one command-line argument,
+loads the environment of the requested modules with `importModules` (environment extensions
+not loaded, no initializer of the loaded modules run, no project syntax parsed), and writes one
+JSON object to standard output, nothing else, a pipe that the calling script opened before any
+module was loaded; no file is read or written for the spec or the result.
 
 * `theorems`: for each requested name, its kind, universe parameters and canonical type;
 * `consts`: every constant reachable from those types, transitively through the types and
@@ -166,8 +168,8 @@ def run (spec : Spec) (env : Environment) : MetaM Json := do
     ("axioms", Json.mkObj axs.toList), ("complete", true)]
 
 def main (args : List String) : IO UInt32 := do
-  let [] := args | IO.eprintln "usage: lean --run StmtCheckDriver.lean < SPEC.json"; return 2
-  let input ← (← IO.getStdin).readToEnd
+  let [input] := args
+    | IO.eprintln "usage: lean --stdin --run StmtCheckDriver.lean SPEC_JSON < StmtCheckDriver.lean"; return 2
   let spec ← IO.ofExcept <| (Json.parse input) >>= fromJson? (α := Spec)
   initSearchPath spec.sysroot (spec.searchPath.toList.map System.FilePath.mk)
   -- Default arguments: environment extensions are not loaded and no initializer is run.
