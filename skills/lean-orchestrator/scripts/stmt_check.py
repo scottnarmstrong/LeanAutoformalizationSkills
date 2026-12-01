@@ -5,85 +5,76 @@
 
 DRAFT.lean holds statements with `by sorry` bodies, kept outside the package (it is not a
 `module`). Each theorem of the draft is looked up, by its full name, in the built MODULEs.
-Both elaborated types are canonicalized inside Lean and compared as expressions:
 
-  * binder names become `x` and metadata is dropped; binder kinds (explicit, implicit,
-    instance, strict) and universe parameters are kept;
-  * a constant `X._proof_n` (a proof that Lean abstracted and named after the first
-    declaration using it) becomes `AUTO_PROOF`, but only if its type is a proposition;
-  * the check fails closed: a draft that does not elaborate, a constant declared in the
-    draft itself, a generated matcher (`.match_n`) or a `_proof_` constant that is not a
-    proof makes the theorem DIFFERENT; a missing `#print axioms` answer is an error.
-    A proof term inside a statement (e.g. `⟨0, by decide⟩`) that Lean abstracts in the
-    module but not in the plain draft also gives DIFFERENT: compare such a pair by hand.
+How it runs (no output of the checked modules is ever read):
 
-Then `#print axioms` of every production theorem must stay within the allowed axioms.
+  1. The draft is compiled to a transient `.olean` with the `lean` of the draft package
+     (`--draft-root`, default `--root`). Only its error lines are read.
+  2. The driver `StmtCheckDriver.lean` (next to this script; it imports only `Lean`) is
+     elaborated by its own `lean --run`, with no project module on the search path. At run
+     time it loads each side's environment with `importModules`: no project syntax is
+     parsed, no initializer of the loaded modules runs, environment extensions are not
+     loaded. It writes JSON to a file in a fresh random directory; that file is the only
+     result read. Axioms come from Lean's own `collectAxioms` on that environment, which
+     then walks every body (no axiom list stored in an `.olean` is used).
+  3. Comparison. For each theorem: kind, universe parameters and canonical type; then, for
+     every constant reachable from the type (transitively through definition types and
+     values, constructor types, so structure fields too):
+       * a constant of the package (its `.olean` under a project directory) must have the
+         same kind, universe parameters, canonical type and value, and inductive data, on
+         both sides;
+       * a constant of a dependency must come from the same module on both sides and that
+         module's `.olean` must be the same file or have the same SHA-256; there the walk
+         stops;
+       * a constant declared in different modules on the two sides, or in the draft itself
+         (other than the theorem's own auxiliary constants), makes the theorem DIFFERENT.
+     Canonical form: every subterm that is a proof is replaced by `AUTO_PROOF` (proof
+     irrelevance; this covers proofs that Lean abstracts as `_proof_n` constants on one
+     side only), binder names become `x`, metadata is dropped; binder kinds and universe
+     parameters are kept. So MATCH means: equal types up to proofs, built from equal
+     definitions, under the same dependencies.
+  4. The axioms of every production theorem must stay within the allowed axioms.
 
-Output, one line per theorem: MATCH, DIFFERENT (with the first differing position),
-NOT_PROVED, NO_STATEMENT, AXIOMS, AXIOMS_UNPARSED; last line `STMT_CHECK: PASS (n)` or
-`STMT_CHECK: FAIL (k)`. Exit 0 pass, 1 fail, 2 usage or tool error.
+Limits. The draft's elaboration uses the notation and elaborators of the modules it
+imports: for adversarial use, elaborate drafts in a checkout of the trusted base revision
+(`--draft-root`), not in the candidate. A MATCH says nothing about the proof beyond its
+axioms; the kernel replay of a clean build is the evidence.
+
+Output, one line per theorem: MATCH, DIFFERENT (with the first difference), NOT_PROVED,
+NO_STATEMENT, AXIOMS, AXIOMS_MISSING; DRAFT_ERRORS or MODULE_ERRORS for the whole run; last
+line `STMT_CHECK: PASS (n)` or `STMT_CHECK: FAIL (k)`. Exit 0 pass, 1 fail, 2 usage or tool
+error.
 
 Options (a --config JSON file may set the same keys: lake_cmd, allowed_axioms, tmp_dir,
-root; command-line values win):
-  --root DIR            Lean package directory (default: current directory)
+root, draft_root, project_dirs; command-line values win):
+  --root DIR            Lean package of the production modules (default: current directory)
+  --draft-root DIR      Lean package in which the draft is elaborated (default: --root)
+  --project-dir DIR     an `.olean` directory whose constants are compared by content
+                        (repeatable; default: ROOT/.lake/build/lib/lean of each side)
   --only a,b / --skip a,b   select theorems by full or short name
   --allowed-axioms a,b  default propext,Classical.choice,Quot.sound
-  --lake CMD            default "lake" (split on spaces)
-  --tmp-dir DIR         where the transient .lean files go (default: system temp)
+  --lake CMD            default "lake" (split on spaces); used only for `lake env`
+  --tmp-dir DIR         where the transient files go (default: system temp)
 
-Needs the package's modules built (`lake build MODULE...`); it runs `lake lean` three times
-at most and builds nothing.
+Needs the package's modules built (`lake build MODULE...`); builds nothing.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 DEFAULT_AXIOMS = ("propext", "Classical.choice", "Quot.sound")
-FLAGS = ("NOTPROOF", "LOCALCONST", "MATCHER")
-
-META = r'''
-open Lean Meta Elab Command in
-run_cmd liftTermElabM do
-  for n in [NAMES] do
-    let env ← getEnv
-    match env.find? n with
-    | none => logInfo m!"@@STMT {n}\nMISSING\n@@END"
-    | some ci =>
-      let mut proofs : Array Name := #[]
-      let mut bad : String := ""
-      for c in ci.type.getUsedConstants do
-        if c.components.any (fun q => (q.toString.splitOn "_proof_").length > 1) then
-          match env.find? c with
-          | some cc =>
-            if ← Meta.isProp cc.type then proofs := proofs.push c
-            else bad := bad ++ s!" NOTPROOF {c}"
-          | none => bad := bad ++ s!" NOTPROOF {c}"
-      for c in ci.type.getUsedConstants do
-        if (env.getModuleIdxFor? c).isNone && !proofs.contains c then
-          bad := bad ++ s!" LOCALCONST {c}"
-        if (c.toString.splitOn ".match_").length > 1 then
-          bad := bad ++ s!" MATCHER {c}"
-      let ps := proofs
-      let t ← Core.transform ci.type (post := fun e => match e with
-        | .lam _ ty b bi => return .done (.lam `x ty b bi)
-        | .forallE _ ty b bi => return .done (.forallE `x ty b bi)
-        | .letE _ ty v b nd => return .done (.letE `x ty v b nd)
-        | .mdata _ e' => return .done e'
-        | .const c us => return .done (if ps.contains c then .const `AUTO_PROOF us else e)
-        | _ => return .done e)
-      let kind := match ci with
-        | .thmInfo _ => "theorem" | .defnInfo _ => "def" | .axiomInfo _ => "axiom"
-        | .opaqueInfo _ => "opaque" | _ => "other"
-      let body := (repr t).pretty 1000000000
-      logInfo m!"@@STMT {n}\n{kind} {ci.levelParams} {body}{bad}\n@@END"
-'''
+DRIVER = Path(__file__).resolve().with_name("StmtCheckDriver.lean")
+META_KEYS = ("module", "olean", "project", "refs")
 
 
 class ToolError(Exception):
@@ -142,26 +133,6 @@ def select(names: list[str], only: set[str], skip: set[str]) -> list[str]:
     return [n for n in names if (not only or hit(n, only)) and not hit(n, skip)]
 
 
-def add_lean_import(draft: str) -> str:
-    """Make `Lean` available to the appended metaprogram: insert `import Lean` before the
-    first import of the header (or at the top)."""
-    m = re.search(r"(?m)^import\s", draft)
-    if m:
-        return draft[:m.start()] + "import Lean\n" + draft[m.start():]
-    return "import Lean\n" + draft
-
-
-def meta(names: list[str]) -> str:
-    return META.replace("NAMES", ", ".join("`" + n for n in names))
-
-
-def parse_statements(output: str) -> dict[str, str]:
-    found = {}
-    for m in re.finditer(r"@@STMT (\S+)\n(.*?)\n@@END", output, re.S):
-        found[m.group(1)] = m.group(2).strip()
-    return found
-
-
 def errors_of(output: str) -> list[str]:
     return [line for line in output.splitlines() if re.search(r"(^|: )error(\([^)]*\))?: ", line)]
 
@@ -172,71 +143,194 @@ def first_difference(a: str, b: str) -> str:
     return f"at char {i}: draft …{a[lo:i + 60]}… / proved …{b[lo:i + 60]}…"
 
 
-class Runner:
-    def __init__(self, root: Path, lake: list[str], tmp_dir: str | None):
-        self.root, self.lake, self.tmp_dir = root, lake, tmp_dir
+class Olean:
+    """Same-file-or-same-hash test for dependency `.olean` files, with a cache."""
 
-    def __call__(self, source: str) -> str:
-        with tempfile.NamedTemporaryFile("w", suffix=".lean", dir=self.tmp_dir, delete=False,
-                                         encoding="utf-8") as f:
-            f.write(source)
+    def __init__(self):
+        self.cache: dict[str, str] = {}
+
+    def digest(self, path: str) -> str:
+        if path not in self.cache:
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    h.update(block)
+            self.cache[path] = h.hexdigest()
+        return self.cache[path]
+
+    def same(self, a: str, b: str) -> bool:
+        if not a or not b:
+            return False
+        if a == b:
+            return True
         try:
-            p = subprocess.run([*self.lake, "lean", f.name], cwd=self.root, capture_output=True,
-                               text=True, errors="replace")
-        except OSError as e:
-            raise ToolError(f"cannot run {self.lake[0]}: {e}")
-        finally:
-            os.unlink(f.name)
-        return p.stdout + p.stderr
+            return self.digest(a) == self.digest(b)
+        except OSError:
+            return False
 
 
-def check(draft_text: str, modules: list[str], names: list[str], run, allowed) -> tuple[list[str], int]:
-    """Return (report lines, number of problems)."""
+def is_aux(c: str, theorem: str) -> bool:
+    """An auxiliary constant of the theorem itself (`T.match_1`, `T._proof_1`, ...)."""
+    return c.startswith(theorem + ".")
+
+
+def compare(n: str, d: dict, p: dict, draft_module: str, oleans: Olean) -> str | None:
+    """None if theorem n matches; else the reason it is DIFFERENT."""
+    dt, pt = d["theorems"][n], p["theorems"][n]
+    if dt["kind"] != "theorem" or pt["kind"] != "theorem":
+        return f"kind: draft {dt['kind']} / proved {pt['kind']}"
+    for c in dt.get("refs", []):
+        if (d["consts"].get(c) or {}).get("module") == draft_module and not is_aux(c, n):
+            return f"LOCALCONST {c} is declared in the draft"
+    if dt["levels"] != pt["levels"]:
+        return f"universe parameters: draft {dt['levels']} / proved {pt['levels']}"
+    if dt["type"] != pt["type"]:
+        return first_difference(dt["type"], pt["type"])
+    todo, seen = list(dt.get("refs", [])) + list(pt.get("refs", [])), set()
+    while todo:
+        c = todo.pop()
+        if c in seen or c == "AUTO_PROOF":
+            continue
+        seen.add(c)
+        dc, pc = d["consts"].get(c), p["consts"].get(c)
+        if not dc or not pc or dc.get("missing") or pc.get("missing"):
+            return f"constant {c} is unknown on one side"
+        aux = is_aux(c, n)
+        if dc.get("module") == draft_module and not aux:
+            return f"LOCALCONST {c} is declared in the draft"
+        if not aux and dc.get("module") != pc.get("module"):
+            return f"{c} is declared in {dc.get('module')} (draft) and {pc.get('module')} (proved)"
+        if not dc["project"] and not pc["project"]:
+            if not oleans.same(dc.get("olean", ""), pc.get("olean", "")):
+                return f"dependency module {dc.get('module')} (of {c}) differs between the two sides"
+            continue
+        if dc["project"] != pc["project"]:
+            return f"{c} belongs to the package on one side only"
+        for k in sorted(set(dc) | set(pc)):
+            if k not in META_KEYS and dc.get(k) != pc.get(k):
+                detail = (first_difference(dc[k], pc[k]) if isinstance(dc.get(k), str)
+                          and isinstance(pc.get(k), str) else f"{dc.get(k)} / {pc.get(k)}")
+                return f"definition of {c} differs ({k}) {detail}"
+        todo += list(dc.get("refs", [])) + list(pc.get("refs", []))
+    return None
+
+
+def check(draft_text: str, modules: list[str], names: list[str], backend, allowed) -> tuple[list[str], int]:
+    """Return (report lines, number of problems). `backend.draft(text, names)` returns
+    (compiler output, draft module name, data or None); `backend.prod(modules, names)` returns
+    (error text, data or None)."""
     lines, bad = [], 0
     if re.match(r"\s*(?:/-.*?-/\s*|--[^\n]*\n\s*)*module\b", draft_text, re.S):
         return ["DRAFT_ERRORS the draft is a `module`; keep drafts outside the package as plain files"], 1
-    draft_out = run(add_lean_import(draft_text) + "\n" + meta(names))
-    imports = "".join(f"import {m}\n" for m in modules) + "import Lean\n"
-    prod_out = run(imports + meta(names) + "".join(f"\n#print axioms {n}" for n in names) + "\n")
+    draft_out, draft_module, d = backend.draft(draft_text, names)
     errs = errors_of(draft_out)
-    if errs:
-        lines.append("DRAFT_ERRORS " + errs[0][:300])
+    if errs or d is None:
+        lines.append("DRAFT_ERRORS " + (errs[0] if errs else draft_out.strip()[-300:])[:300])
         bad += 1
-    perrs = [e for e in errors_of(prod_out) if "unknown constant" not in e.lower()]
-    if perrs:
-        lines.append("MODULE_ERRORS " + perrs[0][:300])
-        bad += 1
-    d1, d2 = parse_statements(draft_out), parse_statements(prod_out)
+    prod_err, p = backend.prod(modules, names)
+    if p is None:
+        lines.append("MODULE_ERRORS " + prod_err.strip()[-300:])
+        return lines, bad + 1
+    if d is None:
+        return lines, bad
+    oleans = Olean()
     for n in names:
-        if n not in d1 or d1[n] == "MISSING":
+        dt, pt = d["theorems"].get(n), p["theorems"].get(n)
+        if dt is None or "`sorryAx" in dt.get("type", ""):
             lines.append(f"NO_STATEMENT {n}")
             bad += 1
             continue
-        if n not in d2 or d2[n] == "MISSING":
+        if pt is None:
             lines.append(f"NOT_PROVED {n}")
             bad += 1
             continue
-        flags = re.findall(r" (?:%s) \S+" % "|".join(FLAGS), d1[n] + " " + d2[n])
-        if d1[n] == d2[n] and not flags:
+        why = compare(n, d, p, draft_module, oleans)
+        if why is None:
             lines.append(f"MATCH {n}")
-            continue
-        bad += 1
-        lines.append(f"DIFFERENT {n}" + (f" flags:{''.join(flags[:3])}" if flags else
-                                         " " + first_difference(d1[n], d2[n])))
-    found = {m.group(1): m.group(2) for m in re.finditer(
-        r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", prod_out)}
+        else:
+            lines.append(f"DIFFERENT {n} {why}")
+            bad += 1
     for n in names:
-        if d2.get(n, "MISSING") == "MISSING":
+        if p["theorems"].get(n) is None:
             continue
-        if n not in found:
-            lines.append(f"AXIOMS_UNPARSED {n}")
+        if n not in p.get("axioms", {}):
+            lines.append(f"AXIOMS_MISSING {n}")
             bad += 1
             continue
-        extra = {x.strip() for x in (found[n] or "").split(",") if x.strip()} - set(allowed)
+        extra = set(p["axioms"][n]) - set(allowed)
         if extra:
             lines.append(f"AXIOMS {n} {sorted(extra)}")
             bad += 1
     return lines, bad
+
+
+class LeanSide:
+    """The `lean`, sysroot and search path of one Lean package, from `lake env`."""
+
+    def __init__(self, root: Path, lake: list[str], project_dirs: list[str] | None):
+        self.root = root
+        try:
+            p = subprocess.run([*lake, "env"], cwd=root, capture_output=True, text=True,
+                               errors="replace")
+        except OSError as e:
+            raise ToolError(f"cannot run {lake[0]}: {e}")
+        if p.returncode:
+            raise ToolError(f"`lake env` failed in {root}: {p.stderr.strip()[-300:]}")
+        env = dict(line.split("=", 1) for line in p.stdout.splitlines() if "=" in line)
+        self.lean = env.get("LEAN") or shutil.which("lean") or "lean"
+        self.sysroot = env.get("LEAN_SYSROOT", "")
+        self.path = [x for x in env.get("LEAN_PATH", "").split(os.pathsep) if x]
+        if not self.sysroot:
+            raise ToolError(f"`lake env` in {root} gives no LEAN_SYSROOT")
+        dirs = project_dirs or [str(root / ".lake" / "build" / "lib" / "lean")]
+        self.project_dirs = [os.path.realpath(x) for x in dirs]
+
+    def dump(self, work: Path, extra_path: list[str], imports: list[str], names: list[str],
+             project_dirs: list[str], axioms: bool, all_in_modules: bool = False
+             ) -> tuple[str, dict | None]:
+        out = work / (secrets.token_hex(16) + ".json")
+        spec = work / (secrets.token_hex(16) + ".spec")
+        spec.write_text(json.dumps({
+            "sysroot": self.sysroot, "searchPath": self.path + extra_path, "imports": imports,
+            "names": names, "projectDirs": project_dirs, "axioms": axioms, "out": str(out),
+            "allInModules": all_in_modules}))
+        env = {k: v for k, v in os.environ.items() if k not in ("LEAN_PATH", "LEAN_SRC_PATH")}
+        p = subprocess.run([self.lean, "--run", str(DRIVER), str(spec)], cwd=work, env=env,
+                           capture_output=True, text=True, errors="replace")
+        try:
+            data = json.loads(out.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return (p.stderr + p.stdout)[-2000:] or f"driver exit {p.returncode}", None
+        if p.returncode or not data.get("complete"):
+            return (p.stderr + p.stdout)[-2000:], None
+        return "", data
+
+
+class Backend:
+    def __init__(self, prod: LeanSide, draft: LeanSide, tmp_dir: str | None):
+        self.p, self.d = prod, draft
+        self.work = Path(tempfile.mkdtemp(prefix="stmt-check-", dir=tmp_dir))
+
+    def close(self):
+        shutil.rmtree(self.work, ignore_errors=True)
+
+    def draft(self, text: str, names: list[str]):
+        mod = "StmtCheckDraft" + secrets.token_hex(8)
+        src = self.work / (mod + ".lean")
+        src.write_text(text, encoding="utf-8")
+        env = dict(os.environ, LEAN_PATH=os.pathsep.join(self.d.path))
+        p = subprocess.run([self.d.lean, "-R", str(self.work), "-o", str(self.work / (mod + ".olean")),
+                            str(src)], cwd=self.d.root, env=env, capture_output=True, text=True,
+                           errors="replace")
+        out = p.stdout + p.stderr
+        if p.returncode or errors_of(out):
+            return out or f"lean exit {p.returncode}", mod, None
+        err, data = self.d.dump(self.work, [str(self.work)], [mod], names,
+                                self.d.project_dirs + [os.path.realpath(self.work)], False)
+        return out + err, mod, data
+
+    def prod(self, modules: list[str], names: list[str]):
+        return self.p.dump(self.work, [], modules, names, self.p.project_dirs, True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -245,15 +339,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("modules", nargs="+")
     ap.add_argument("--config")
     ap.add_argument("--root")
+    ap.add_argument("--draft-root")
+    ap.add_argument("--project-dir", action="append")
     ap.add_argument("--only", default="")
     ap.add_argument("--skip", default="")
     ap.add_argument("--allowed-axioms")
     ap.add_argument("--lake")
     ap.add_argument("--tmp-dir")
     a = ap.parse_args(argv)
+    backend = None
     try:
         cfg = json.loads(Path(a.config).read_text(encoding="utf-8")) if a.config else {}
-        unknown = set(cfg) - {"lake_cmd", "allowed_axioms", "tmp_dir", "root"}
+        unknown = set(cfg) - {"lake_cmd", "allowed_axioms", "tmp_dir", "root", "draft_root",
+                              "project_dirs"}
         if unknown:
             raise ToolError(f"unknown config keys {sorted(unknown)}")
         lake = a.lake.split() if a.lake else cfg.get("lake_cmd", ["lake"])
@@ -261,16 +359,26 @@ def main(argv: list[str] | None = None) -> int:
         allowed = (a.allowed_axioms.split(",") if a.allowed_axioms is not None
                    else cfg.get("allowed_axioms", list(DEFAULT_AXIOMS)))
         root = Path(a.root or cfg.get("root") or ".").resolve()
+        draft_root = Path(a.draft_root or cfg.get("draft_root") or root).resolve()
+        project_dirs = a.project_dir or cfg.get("project_dirs")
         tmp_dir = a.tmp_dir or cfg.get("tmp_dir") or os.environ.get("STMT_CHECK_TMP") or None
         text = Path(a.draft).read_text(encoding="utf-8")
         names = select(theorem_names(text), set(filter(None, a.only.split(","))),
                        set(filter(None, a.skip.split(","))))
         if not names:
             raise ToolError("no theorems selected in the draft")
-        lines, bad = check(text, a.modules, names, Runner(root, lake, tmp_dir), allowed)
+        if not DRIVER.is_file():
+            raise ToolError(f"missing {DRIVER.name} next to this script")
+        prod = LeanSide(root, lake, project_dirs)
+        draft = prod if draft_root == root else LeanSide(draft_root, lake, project_dirs)
+        backend = Backend(prod, draft, tmp_dir)
+        lines, bad = check(text, a.modules, names, backend, allowed)
     except (OSError, ValueError, ToolError) as e:
         print(f"stmt_check: {e}", file=sys.stderr)
         return 2
+    finally:
+        if backend:
+            backend.close()
     print("\n".join(lines))
     print(f"STMT_CHECK: {'FAIL' if bad else 'PASS'} ({bad if bad else len(names)})")
     return 1 if bad else 0
