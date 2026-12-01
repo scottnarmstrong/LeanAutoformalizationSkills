@@ -7,22 +7,43 @@ DRAFT.lean holds statements with `by sorry` bodies, kept outside the package (it
 `module`). Each theorem of the draft is looked up, by its full name, in the built MODULEs of
 the package at --root (the candidate: a prover's or the integrator's tree).
 
+What this check is worth. It is sound only on a candidate built by the trusted base's Lean
+with a trusted Lake configuration, and it trusts the `.olean` files it loads. Credit rests on
+the clean rebuild in a fresh clone with the base's toolchain, the kernel replay and the axiom
+scan; this check is fast feedback that a statement was not changed, not evidence for credit.
+
 Trust. Compiling the draft runs the code of every module the draft imports: their
 initializers, macros, elaborators and notation. That package must be trusted, so the draft is
 elaborated in --draft-root, a checkout of the trusted base revision, built. --draft-root is
 required, and it must be a different package from --root, with no build directory of --root
 on its search path. Only when the production package is itself the trusted base (a reviewed
 commit, nothing unreviewed in the tree) may it be named with
---production-root-is-trusted-base instead; this flag is not accepted from a --config file.
-With a candidate as --root and no separate base, a candidate initializer could rewrite any
-file of the check, and its macros could change how the draft is read.
+--production-root-is-trusted-base instead; this flag is not accepted from a --config file
+and must be spelled out in full (no abbreviation is accepted).
 
 How it runs:
 
+  0. Before any tool runs in --root (the candidate), and refusing (exit 2) otherwise:
+     * `lakefile.lean`, `lakefile.toml`, `lake-manifest.json` and `lean-toolchain` of --root
+       are byte-identical to those of --draft-root; a file present on one side only differs,
+       and the manifest must exist;
+     * every dependency directory (each package of the manifest, path or git, and every
+       directory under its packagesDir) is the trusted base's own directory outside --root,
+       or a byte-identical copy of it; all that differ are listed;
+     * the driver lies outside --root and has the SHA-256 recorded in this script (checked
+       again before each run; the verified bytes are copied to a private file and run).
+     `lean` and `lake` are the trusted base's, by absolute path: the toolchain directory of
+     --toolchain (config `toolchain`), else the one `lean --print-prefix` reports in
+     --draft-root. elan never looks up a toolchain in --root. Every tool runs with LEAN_*
+     and LAKE_* removed from the environment, ELAN_TOOLCHAIN set to that directory and its
+     bin/ first on PATH. So the Lake code that runs in --root is the base's lakefile and the
+     base's dependencies, elaborated afresh (`lake -R`: no cached `.lake/lakefile.olean`).
+     The search path that `lake env` reports for --root may contain only its own build, the
+     toolchain and the accepted dependency directories.
   1. `lake build --no-build MODULE...` in --root: a stale or missing build is MODULE_ERRORS
      (an `.olean` older than its source would be checked instead of the source).
-  2. The draft is compiled to a transient `.olean` in a fresh directory with the `lean` of
-     the draft package. Only its error lines are read.
+  2. The draft is compiled to a transient `.olean` in a fresh directory with the base's
+     `lean` and the search path of --draft-root. Only its error lines are read.
   3. The driver `StmtCheckDriver.lean` (next to this script; it imports only `Lean`) is
      elaborated by its own `lean --run`, with no project module on the search path. At run
      time it loads each side's environment with `importModules`: no project syntax is
@@ -33,7 +54,7 @@ How it runs:
      a separate private temporary directory, never shown to the draft compile. Axioms come
      from Lean's own `collectAxioms` on that environment, which walks every body (no axiom
      list stored in an `.olean` is used).
-  3. Comparison. For each theorem: kind, universe parameters and canonical type; then, for
+  4. Comparison. For each theorem: kind, universe parameters and canonical type; then, for
      every constant reachable from the type (transitively through definition types and
      values, constructor types, so structure fields too):
        * a constant of the package (its `.olean` under a project directory) must have the
@@ -52,19 +73,20 @@ How it runs:
   5. The axioms of every production theorem must stay within the allowed axioms.
 
 Limits. The check trusts the `.olean` files it loads (they are up to date with their
-sources, step 1, but whoever can write them can forge them): only the clean rebuild in a
-fresh clone and its kernel replay are evidence. `lake` runs in --root (steps 1 and 3), so a
-`lakefile.lean` there is code that runs: it must be byte-identical to the one of
---draft-root (checked; a `lakefile.toml` runs nothing). A MATCH says nothing about the proof
-beyond its axioms.
+sources, step 1, but whoever can write them can forge them). It trusts the toolchain
+directory, the trusted base checkout, the shared dependency directories and this script with
+its driver: install them where no prover can write (the hash protects the driver against a
+dependency that patches it, not against a patched copy of this script). Comparing a copied
+dependency tree reads all of it; share dependency directories (a symbolic link to one
+directory) to keep that cheap. A MATCH says nothing about the proof beyond its axioms.
 
 Output, one line per theorem: MATCH, DIFFERENT (with the first difference), NOT_PROVED,
 NO_STATEMENT, AXIOMS, AXIOMS_MISSING; DRAFT_ERRORS or MODULE_ERRORS for the whole run; last
 line `STMT_CHECK: PASS (n)` or `STMT_CHECK: FAIL (k)`. Exit 0 pass, 1 fail, 2 usage or tool
 error.
 
-Options (a --config JSON file may set the same keys: lake_cmd, allowed_axioms, tmp_dir,
-root, draft_root, project_dirs; command-line values win):
+Options (a --config JSON file may set the same keys: toolchain, allowed_axioms, tmp_dir,
+root, draft_root, project_dirs; command-line values win; flags must be spelled in full):
   --root DIR            Lean package of the production modules (default: current directory)
   --draft-root DIR      the trusted base package in which the draft is elaborated (required)
   --production-root-is-trusted-base
@@ -73,10 +95,12 @@ root, draft_root, project_dirs; command-line values win):
                         (repeatable; default: ROOT/.lake/build/lib/lean of each side)
   --only a,b / --skip a,b   select theorems by full or short name
   --allowed-axioms a,b  default propext,Classical.choice,Quot.sound
-  --lake CMD            default "lake" (split on spaces); used only for `lake env`
+  --toolchain DIR       the trusted toolchain directory (bin/lean, bin/lake); default: the
+                        one `lean --print-prefix` reports in --draft-root
   --tmp-dir DIR         where the transient files go (default: system temp)
 
-Needs the modules built (`lake build MODULE...`) in both packages; builds nothing.
+Needs the modules built (`lake build MODULE...`) in both packages, by the base's toolchain;
+builds nothing.
 """
 from __future__ import annotations
 
@@ -294,34 +318,260 @@ def clash(stderr: str) -> str | None:
             f"imported together" if m else None)
 
 
-class LeanSide:
-    """The `lean`, sysroot and search path of one Lean package, from `lake env`."""
+CONFIG_FILES = ("lakefile.lean", "lakefile.toml", "lake-manifest.json", "lean-toolchain")
 
-    def __init__(self, root: Path, lake: list[str], project_dirs: list[str] | None):
-        self.root, self.lake = root, lake
+
+def inside(path, top) -> bool:
+    """Whether the real path of `path` is `top` or lies under it (real path too)."""
+    a, b = os.path.realpath(path), os.path.realpath(top)
+    return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
+
+
+class Base:
+    """The trusted reference for the Lake configuration: a directory (a checkout of the
+    trusted base) or, for axiom_check only, a full commit id read with `git show` in the
+    candidate's repository (commit ids cannot be moved; a branch name could)."""
+
+    def __init__(self, directory: Path | None = None, rev: str | None = None,
+                 candidate: Path | None = None):
+        self.dir, self.rev, self.prefix = directory, rev, ""
+        if rev is not None:
+            if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", rev):
+                raise ToolError(f"--trusted-rev must be a full commit id, not {rev!r}")
+            p = subprocess.run(["git", "-C", str(candidate), "rev-parse", "--show-prefix"],
+                               capture_output=True, text=True, env=git_env())
+            if p.returncode:
+                raise ToolError(f"{candidate} is not in a git repository: {p.stderr.strip()}")
+            self.prefix, self.git_dir = p.stdout.strip(), candidate
+
+    def read(self, name: str) -> bytes | None:
+        if self.dir is not None:
+            f = self.dir / name
+            if f.is_symlink() or (f.exists() and not f.is_file()):
+                raise ToolError(f"{f} of the trusted base is not a regular file")
+            return f.read_bytes() if f.is_file() else None
+        p = subprocess.run(["git", "-C", str(self.git_dir), "cat-file", "blob",
+                            f"{self.rev}:{self.prefix}{name}"], capture_output=True, env=git_env())
+        return p.stdout if p.returncode == 0 else None
+
+
+def git_env() -> dict:
+    """git without the user's or the repository's hooks and helpers that could run code."""
+    return {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+
+
+def check_config(root: Path, base: Base) -> bytes:
+    """Before any tool runs in --root: the four files that Lake and elan read are
+    byte-identical to the trusted base's (a file missing on one side differs; the manifest
+    must exist). Returns the manifest."""
+    bad = []
+    for name in CONFIG_FILES:
+        f = root / name
+        if f.is_symlink() or (f.exists() and not f.is_file()):
+            bad.append(f"{name} (not a regular file in the candidate)")
+            continue
+        mine, theirs = (f.read_bytes() if f.is_file() else None), base.read(name)
+        if mine != theirs:
+            bad.append(f"{name} (" + ("missing in the candidate" if mine is None else
+                                      "absent from the trusted base" if theirs is None
+                                      else "differs") + ")")
+    if not bad and base.read("lake-manifest.json") is None:
+        bad.append("lake-manifest.json (missing on both sides; lake would resolve the requires)")
+    if bad:
+        raise ToolError("the candidate's Lake configuration is not the trusted base's; nothing "
+                        "was run: " + ", ".join(bad))
+    return base.read("lake-manifest.json")
+
+
+def dependency_dirs(root: Path, manifest: bytes) -> list[str]:
+    """Package-relative directories of every package of the manifest (path and git
+    dependencies, inherited ones included) and every directory under packagesDir."""
+    try:
+        m = json.loads(manifest)
+        pkgs_dir = m.get("packagesDir") or ".lake/packages"
+        dirs = [p["dir"] if p.get("type") == "path" else os.path.join(pkgs_dir, p["name"])
+                for p in m.get("packages", [])]
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise ToolError(f"lake-manifest.json is malformed: {e!r}")
+    top = root / pkgs_dir
+    if top.is_dir():
+        dirs += [os.path.join(pkgs_dir, d.name) for d in sorted(top.iterdir())]
+    return list(dict.fromkeys(os.path.normpath(d) for d in dirs))
+
+
+def tree_difference(a: str, b: str) -> str | None:
+    """None if the two directory trees are byte-identical (names, file contents, symbolic
+    link targets); else the first difference."""
+    if os.path.isdir(a) != os.path.isdir(b):
+        return "present on one side only"
+    for da, subdirs, files in os.walk(a):
+        rel = os.path.relpath(da, a)
+        db = os.path.join(b, rel)
+        rel = "" if rel == "." else rel
         try:
-            p = subprocess.run([*lake, "env"], cwd=root, capture_output=True, text=True,
-                               errors="replace")
+            ea, eb = sorted(os.listdir(da)), sorted(os.listdir(db))
         except OSError as e:
-            raise ToolError(f"cannot run {lake[0]}: {e}")
+            return f"{rel or '.'}: {e}"
+        if ea != eb:
+            return f"{rel or '.'}: entries {sorted(set(ea) ^ set(eb))[:5]}"
+        for name in ea:
+            pa, pb = os.path.join(da, name), os.path.join(db, name)
+            if os.path.islink(pa) or os.path.islink(pb):
+                if not (os.path.islink(pa) and os.path.islink(pb)
+                        and os.path.realpath(pa) == os.path.realpath(pb)):
+                    return f"{os.path.join(rel, name)}: symbolic link"
+            elif os.path.isdir(pa) != os.path.isdir(pb):
+                return f"{os.path.join(rel, name)}: file on one side, directory on the other"
+            elif os.path.isfile(pa):
+                if os.path.getsize(pa) != os.path.getsize(pb) or not same_bytes(pa, pb):
+                    return f"{os.path.join(rel, name)}: contents"
+        subdirs[:] = [d for d in subdirs if not os.path.islink(os.path.join(da, d))]
+    return None
+
+
+def same_bytes(a: str, b: str) -> bool:
+    with open(a, "rb") as fa, open(b, "rb") as fb:
+        while True:
+            x, y = fa.read(1 << 20), fb.read(1 << 20)
+            if x != y:
+                return False
+            if not x:
+                return True
+
+
+def check_dependencies(root: Path, base: Base, manifest: bytes) -> list[str]:
+    """Every dependency directory of the candidate must be the trusted base's: the same real
+    directory, or (with a base directory) a byte-identical tree. With a commit id as base,
+    a dependency directory must lie outside the candidate. Refuses with the full list;
+    returns the real paths of the accepted directories."""
+    bad, ok = [], []
+    for rel in dependency_dirs(root, manifest):
+        mine = os.path.realpath(root / rel)
+        if not os.path.isdir(mine):
+            bad.append(f"{rel} (missing in the candidate; lake would fetch it)")
+            continue
+        if base.dir is None:
+            if inside(mine, root):
+                bad.append(f"{rel} (inside the candidate; no base directory to compare with)")
+            else:
+                ok.append(mine)
+            continue
+        theirs = os.path.realpath(base.dir / rel)
+        if mine == theirs and not inside(mine, root):
+            ok.append(mine)
+            continue
+        why = "the trusted base's own directory lies inside the candidate" if mine == theirs \
+            else tree_difference(mine, theirs)
+        if why:
+            bad.append(f"{rel} ({why})")
+        else:
+            ok.append(mine)
+    if bad:
+        raise ToolError("dependency directories of the candidate differ from the trusted base's; "
+                        "nothing was run: " + "; ".join(bad))
+    return ok
+
+
+DRIVER_SHA256 = "3a1c921e095a2966e399ee546ba3e7e27e0d837c84afa9a2722760df18b46052"
+
+
+def driver_source(candidates: list[Path]) -> bytes:
+    """The driver's text, after checking that it lies outside every candidate tree and has
+    the SHA-256 recorded in this script. Called before each run; the verified bytes are what
+    runs (copied to a private file), so the file cannot change between check and use."""
+    for c in candidates:
+        if inside(DRIVER, c):
+            raise ToolError(f"{DRIVER.name} lies inside the candidate {c}; install the checker "
+                            "outside every tree that is checked")
+    if not DRIVER.is_file() or DRIVER.is_symlink():
+        raise ToolError(f"missing {DRIVER.name} next to this script (or it is a symbolic link)")
+    data = DRIVER.read_bytes()
+    if hashlib.sha256(data).hexdigest() != DRIVER_SHA256:
+        raise ToolError(f"{DRIVER} does not have the recorded SHA-256; it was modified")
+    return data
+
+
+class Toolchain:
+    """The trusted base's `lean` and `lake`, by absolute path. From --toolchain (a toolchain
+    directory with bin/lean and bin/lake), else from `lean --print-prefix` run in the trusted
+    base (elan resolves there, never in a candidate). Every tool runs with LEAN_* and LAKE_*
+    removed from the environment, ELAN_TOOLCHAIN set to this directory and its bin/ first on
+    PATH."""
+
+    def __init__(self, configured: str | None, base: Base, scratch: Path):
+        if configured:
+            prefix = Path(configured).expanduser().resolve()
+            if prefix.name == "bin" and (prefix / "lean").is_file():
+                prefix = prefix.parent
+        else:
+            cwd = base.dir
+            if cwd is None:
+                cwd = scratch / "toolchain-lookup"
+                cwd.mkdir()
+                tc = base.read("lean-toolchain")
+                if tc is not None:
+                    (cwd / "lean-toolchain").write_bytes(tc)
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("LEAN", "LAKE"))}
+            try:
+                p = subprocess.run(["lean", "--print-prefix"], cwd=cwd, env=env,
+                                   capture_output=True, text=True, errors="replace")
+            except OSError as e:
+                raise ToolError(f"cannot run lean in the trusted base: {e}")
+            if p.returncode or not p.stdout.strip():
+                raise ToolError(f"`lean --print-prefix` failed in the trusted base: {p.stderr.strip()[-300:]}")
+            prefix = Path(p.stdout.strip()).resolve()
+        self.prefix = prefix
+        self.lean, self.lake = str(prefix / "bin" / "lean"), str(prefix / "bin" / "lake")
+        if not (os.path.isfile(self.lean) and os.path.isfile(self.lake)):
+            raise ToolError(f"{prefix} is not a Lean toolchain (bin/lean, bin/lake)")
+        if (prefix / "bin" / "elan").exists():
+            raise ToolError(f"{prefix} is elan's directory, not a toolchain; its lean would look "
+                            "up a toolchain in the working directory")
+
+    def env(self, **extra: str) -> dict:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("LEAN", "LAKE"))}
+        env.update(ELAN_TOOLCHAIN=str(self.prefix),
+                   PATH=str(self.prefix / "bin") + os.pathsep + os.environ.get("PATH", ""), **extra)
+        return env
+
+
+class LeanSide:
+    """Search path of one Lean package, from `lake -R env` (the trusted base's lake, its
+    configuration elaborated afresh, no cached `.lake/lakefile.olean` used)."""
+
+    def __init__(self, root: Path, tc: Toolchain, project_dirs: list[str] | None,
+                 trusted_drivers: list[Path]):
+        self.root, self.tc, self.candidates = root, tc, trusted_drivers
+        p = self.lake("env")
         if p.returncode:
             raise ToolError(f"`lake env` failed in {root}: {p.stderr.strip()[-300:]}")
         env = dict(line.split("=", 1) for line in p.stdout.splitlines() if "=" in line)
-        self.lean = env.get("LEAN") or shutil.which("lean") or "lean"
-        self.sysroot = env.get("LEAN_SYSROOT", "")
+        self.lean, self.sysroot = tc.lean, str(tc.prefix)
         self.path = [x for x in env.get("LEAN_PATH", "").split(os.pathsep) if x]
-        if not self.sysroot:
-            raise ToolError(f"`lake env` in {root} gives no LEAN_SYSROOT")
         dirs = project_dirs or [str(root / ".lake" / "build" / "lib" / "lean")]
         self.project_dirs = [os.path.realpath(x) for x in dirs]
 
+    def lake(self, *args: str) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run([self.tc.lake, "-R", *args], cwd=self.root, env=self.tc.env(),
+                                  capture_output=True, text=True, errors="replace")
+        except OSError as e:
+            raise ToolError(f"cannot run {self.tc.lake}: {e}")
+
+    def check_path(self, accepted: list[str]) -> None:
+        """Every entry of the search path is this package's build, the toolchain's library or
+        the build of an accepted dependency directory."""
+        allowed = [str(self.root / ".lake" / "build"), str(self.tc.prefix),
+                   str(self.tc.prefix / "lib" / "lean"), *accepted]
+        bad = [x for x in self.path if not any(inside(x, a) for a in allowed)]
+        if bad:
+            raise ToolError(f"`lake env` in {self.root} puts unchecked directories on the search "
+                            f"path: {bad[:5]}")
+
     def stale(self, modules: list[str]) -> str | None:
         """None if `lake build --no-build MODULE...` says the build is up to date; else why not."""
-        try:
-            p = subprocess.run([*self.lake, "build", "--no-build", *modules], cwd=self.root,
-                               capture_output=True, text=True, errors="replace")
-        except OSError as e:
-            raise ToolError(f"cannot run {self.lake[0]}: {e}")
+        p = self.lake("build", "--no-build", *modules)
         if p.returncode == 0:
             return None
         return (f"stale build: `lake build --no-build` exit {p.returncode} in {self.root}: "
@@ -335,9 +585,15 @@ class LeanSide:
             "sysroot": self.sysroot, "searchPath": self.path + extra_path, "imports": imports,
             "names": names, "projectDirs": project_dirs, "axioms": axioms,
             "allInModules": all_in_modules})
-        env = {k: v for k, v in os.environ.items() if k not in ("LEAN_PATH", "LEAN_SRC_PATH")}
-        p = subprocess.run([self.lean, "--run", str(DRIVER)], cwd=cwd, env=env, input=spec,
-                           capture_output=True, text=True, errors="replace")
+        source = driver_source(self.candidates)
+        copy = cwd / f"Driver{secrets.token_hex(8)}.lean"
+        copy.write_bytes(source)
+        copy.chmod(0o400)
+        try:
+            p = subprocess.run([self.lean, "--run", str(copy)], cwd=cwd, env=self.tc.env(),
+                               input=spec, capture_output=True, text=True, errors="replace")
+        finally:
+            copy.unlink(missing_ok=True)
         try:
             data = json.loads(p.stdout)
         except ValueError:
@@ -347,24 +603,50 @@ class LeanSide:
         return "", data
 
 
+def prepare(root: Path, base: Base | None, toolchain: str | None, project_dirs, scratch: Path
+            ) -> tuple[LeanSide, LeanSide]:
+    """The trust checks, in order, then the two sides (candidate, base). `base` None means
+    --root is itself the trusted base. Nothing runs in --root before its Lake configuration
+    and dependency directories are shown to be the trusted base's."""
+    if base is None:
+        trusted = Base(directory=root)
+        tc = Toolchain(toolchain, trusted, scratch)
+        driver_source([])
+        side = LeanSide(root, tc, project_dirs, [])
+        return side, side
+    if base.dir is not None and os.path.realpath(base.dir) == os.path.realpath(root):
+        raise ToolError("the trusted base is the production package; name a built checkout of "
+                        "the trusted base (or pass --production-root-is-trusted-base for a "
+                        "reviewed tree)")
+    manifest = check_config(root, base)
+    accepted = check_dependencies(root, base, manifest)
+    driver_source([root])
+    tc = Toolchain(toolchain, base, scratch)
+    draft = LeanSide(base.dir, tc, project_dirs, [root]) if base.dir is not None else None
+    prod = LeanSide(root, tc, project_dirs, [root])
+    prod.check_path(accepted)
+    if draft is not None:
+        trust_paths(prod, draft)
+    return prod, draft
+
+
 class Backend:
     """Two unrelated temporary directories with random names: `work` holds the draft and its
     `.olean` (the draft compile sees it); `private` is only the driver's working directory."""
 
-    def __init__(self, prod: LeanSide, draft: LeanSide, tmp_dir: str | None):
+    def __init__(self, prod: LeanSide, draft: LeanSide, private: Path, tmp_dir: str | None):
         self.p, self.d = prod, draft
         self.work = Path(tempfile.mkdtemp(dir=tmp_dir))
-        self.private = Path(tempfile.mkdtemp(dir=tmp_dir))
+        self.private = private
 
     def close(self):
         shutil.rmtree(self.work, ignore_errors=True)
-        shutil.rmtree(self.private, ignore_errors=True)
 
     def draft(self, text: str, names: list[str]):
         mod = "StmtCheckDraft" + secrets.token_hex(8)
         src = self.work / (mod + ".lean")
         src.write_text(text, encoding="utf-8")
-        env = dict(os.environ, LEAN_PATH=os.pathsep.join(self.d.path))
+        env = self.d.tc.env(LEAN_PATH=os.pathsep.join(self.d.path))
         p = subprocess.run([self.d.lean, "-R", str(self.work), "-o", str(self.work / (mod + ".olean")),
                             str(src)], cwd=self.d.root, env=env, capture_output=True, text=True,
                            errors="replace")
@@ -382,18 +664,6 @@ class Backend:
         return self.p.dump(self.private, [], modules, names, self.p.project_dirs, True)
 
 
-def trust_roots(root: Path, draft_root: Path) -> None:
-    """Before any `lake` runs in --root: the two packages differ, and a `lakefile.lean` of
-    --root (code that lake runs) is the trusted base's."""
-    if os.path.realpath(draft_root) == os.path.realpath(root):
-        raise ToolError("--draft-root is the production package; name a built checkout of the "
-                        "trusted base (or pass --production-root-is-trusted-base for a reviewed tree)")
-    pl, dl = root / "lakefile.lean", draft_root / "lakefile.lean"
-    if pl.exists() and (not dl.exists() or pl.read_bytes() != dl.read_bytes()):
-        raise ToolError("the production package has a lakefile.lean that differs from the trusted "
-                        "base's; lake would run it")
-
-
 def trust_paths(prod: LeanSide, draft: LeanSide) -> None:
     """The draft compile must not see the production build."""
     build = {os.path.realpath(x) for x in prod.project_dirs}
@@ -404,7 +674,8 @@ def trust_paths(prod: LeanSide, draft: LeanSide) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("draft")
     ap.add_argument("modules", nargs="+")
     ap.add_argument("--config")
@@ -415,18 +686,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only", default="")
     ap.add_argument("--skip", default="")
     ap.add_argument("--allowed-axioms")
-    ap.add_argument("--lake")
+    ap.add_argument("--toolchain")
     ap.add_argument("--tmp-dir")
     a = ap.parse_args(argv)
-    backend = None
+    backend = private = None
     try:
         cfg = json.loads(Path(a.config).read_text(encoding="utf-8")) if a.config else {}
-        unknown = set(cfg) - {"lake_cmd", "allowed_axioms", "tmp_dir", "root", "draft_root",
+        unknown = set(cfg) - {"toolchain", "allowed_axioms", "tmp_dir", "root", "draft_root",
                               "project_dirs"}
         if unknown:
             raise ToolError(f"unknown config keys {sorted(unknown)}")
-        lake = a.lake.split() if a.lake else cfg.get("lake_cmd", ["lake"])
-        lake = lake.split() if isinstance(lake, str) else list(lake)
+        toolchain = a.toolchain or cfg.get("toolchain")
         allowed = (a.allowed_axioms.split(",") if a.allowed_axioms is not None
                    else cfg.get("allowed_axioms", list(DEFAULT_AXIOMS)))
         root = Path(a.root or cfg.get("root") or ".").resolve()
@@ -434,12 +704,12 @@ def main(argv: list[str] | None = None) -> int:
         if a.production_root_is_trusted_base:
             if given and Path(given).resolve() != root:
                 raise ToolError("--production-root-is-trusted-base and a different --draft-root")
-            draft_root = root
+            base = None
         elif not given:
             raise ToolError("--draft-root (a built checkout of the trusted base) is required; the "
                             "draft compile runs the code of the modules it imports")
         else:
-            draft_root = Path(given).resolve()
+            base = Base(directory=Path(given).resolve())
         project_dirs = a.project_dir or cfg.get("project_dirs")
         tmp_dir = a.tmp_dir or cfg.get("tmp_dir") or os.environ.get("STMT_CHECK_TMP") or None
         text = Path(a.draft).read_text(encoding="utf-8")
@@ -447,16 +717,9 @@ def main(argv: list[str] | None = None) -> int:
                        set(filter(None, a.skip.split(","))))
         if not names:
             raise ToolError("no theorems selected in the draft")
-        if not DRIVER.is_file():
-            raise ToolError(f"missing {DRIVER.name} next to this script")
-        if a.production_root_is_trusted_base:
-            draft = prod = LeanSide(root, lake, project_dirs)
-        else:
-            trust_roots(root, draft_root)
-            draft = LeanSide(draft_root, lake, project_dirs)
-            prod = LeanSide(root, lake, project_dirs)
-            trust_paths(prod, draft)
-        backend = Backend(prod, draft, tmp_dir)
+        private = Path(tempfile.mkdtemp(dir=tmp_dir))
+        prod, draft = prepare(root, base, toolchain, project_dirs, private)
+        backend = Backend(prod, draft, private, tmp_dir)
         lines, bad = check(text, a.modules, names, backend, allowed)
     except (OSError, ValueError, ToolError) as e:
         print(f"stmt_check: {e}", file=sys.stderr)
@@ -464,6 +727,8 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if backend:
             backend.close()
+        if private:
+            shutil.rmtree(private, ignore_errors=True)
     print("\n".join(lines))
     print(f"STMT_CHECK: {'FAIL' if bad else 'PASS'} ({bad if bad else len(names)})")
     return 1 if bad else 0

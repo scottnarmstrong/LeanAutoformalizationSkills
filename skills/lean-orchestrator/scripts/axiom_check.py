@@ -1,39 +1,59 @@
 #!/usr/bin/env python3
 """Axiom scan of built modules, for the integrator's axiom_cmd and the nightly.
 
-    axiom_check.py [--root DIR] [--allowed-axioms a,b] [--lake CMD] MODULE [MODULE ...]
+    axiom_check.py --root DIR (--trusted-base DIR | --trusted-rev COMMIT |
+                   --production-root-is-trusted-base) [--allowed-axioms a,b]
+                   [--toolchain DIR] MODULE [MODULE ...]
 
 Every non-internal constant declared in the MODULEs must depend only on the allowed axioms
 (default propext, Classical.choice, Quot.sound). A changed declaration is the only way a new
 axiom can enter, so the integrator scans the changed modules (axiom_cmd
-`["python3", "PATH/axiom_check.py", "{modules}"]`); the nightly scans every module.
+`["python3", "PATH/axiom_check.py", "--trusted-rev", "{base}", "{modules}"]`); the nightly
+scans every module of the reviewed tree (`--production-root-is-trusted-base`).
 
-First `lake build --no-build MODULE...`: a stale or missing build is a tool error (an
+What the scan is worth. It is sound only on a tree built by the trusted base's Lean with a
+trusted Lake configuration, and it trusts the `.olean` files it loads: whoever can write them
+can forge them. For credit, only the scan on the clean rebuild in a fresh clone (with the
+base's toolchain), next to its kernel replay, counts; on a prover's or the integrator's tree
+it is fast feedback.
+
+The trust checks of stmt_check.py come first, before any tool runs in --root (exit 2 on a
+refusal): the four Lake/elan files (`lakefile.lean`, `lakefile.toml`, `lake-manifest.json`,
+`lean-toolchain`) must be byte-identical to the trusted base's, given as a checkout
+(--trusted-base) or as a full commit id read with `git cat-file` in --root's repository
+(--trusted-rev; the integrator passes its verified commit as `{base}`); every dependency
+directory must be the base's own directory outside --root or (with --trusted-base) a
+byte-identical copy, and with --trusted-rev it must lie outside --root; the driver must lie
+outside --root and have its recorded SHA-256. `lean` and `lake` are the base's, by absolute
+path (--toolchain, else `lean --print-prefix` in the trusted base, or in a scratch directory
+holding the commit's `lean-toolchain`); LEAN_* and LAKE_* are removed from the environment
+and ELAN_TOOLCHAIN is set to that toolchain.
+
+Then `lake -R build --no-build MODULE...`: a stale or missing build is a tool error (an
 `.olean` older than its source would be scanned instead of the source). Then the driver of
 stmt_check.py (`StmtCheckDriver.lean`, same directory) loads the modules' environment with
 `importModules` in a separate `lean --run` process (no syntax or initializer of the checked
 modules runs; spec and result travel on the driver's stdin and stdout, no file), and axioms
 come from Lean's `collectAxioms` on it. So a module cannot forge its answer from its own
-code, unlike `#print axioms` in a file that imports it. The scan trusts the `.olean` files it
-loads: whoever can write them can forge them, so only the clean rebuild in a fresh clone and
-its kernel replay are evidence for credit. `lake` runs in --root, so a `lakefile.lean` there
-must be a protected file.
+code, unlike `#print axioms` in a file that imports it.
 
 Output: `AXIOMS Module Name [extra axioms]` per offending constant, last line
 `AXIOM_CHECK: PASS (n)` (n constants scanned) or `AXIOM_CHECK: FAIL (k)`. Exit 0, 1, or 2 on a
-tool error (stale or missing build, unknown module, two modules that declare the same
-constant: the message names both and the constant). Every nonzero exit is a failure for the
-caller, never a skip.
+tool error (a refused configuration, stale or missing build, unknown module, two modules
+that declare the same constant: the message names both and the constant). Every nonzero
+exit is a failure for the caller, never a skip. Flags must be spelled in full.
 """
 from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from stmt_check import DEFAULT_AXIOMS, DRIVER, LeanSide, ToolError  # noqa: E402
+from stmt_check import DEFAULT_AXIOMS, Base, LeanSide, ToolError, prepare  # noqa: E402
 
 
 def scan(side: LeanSide, work: Path, modules: list[str]) -> dict:
@@ -56,13 +76,16 @@ def report(data: dict, allowed) -> tuple[list[str], int]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    import shutil
-    import tempfile
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("modules", nargs="*")
     ap.add_argument("--root", default=".")
+    trust = ap.add_mutually_exclusive_group()
+    trust.add_argument("--trusted-base")
+    trust.add_argument("--trusted-rev")
+    trust.add_argument("--production-root-is-trusted-base", action="store_true")
     ap.add_argument("--allowed-axioms")
-    ap.add_argument("--lake", default="lake")
+    ap.add_argument("--toolchain")
     ap.add_argument("--tmp-dir", default=os.environ.get("STMT_CHECK_TMP"))
     a = ap.parse_args(argv)
     if not a.modules:
@@ -71,10 +94,18 @@ def main(argv: list[str] | None = None) -> int:
     allowed = a.allowed_axioms.split(",") if a.allowed_axioms is not None else DEFAULT_AXIOMS
     work = None
     try:
-        if not DRIVER.is_file():
-            raise ToolError(f"missing {DRIVER.name} next to this script")
-        side = LeanSide(Path(a.root).resolve(), a.lake.split(), None)
+        root = Path(a.root).resolve()
+        if a.trusted_base:
+            base = Base(directory=Path(a.trusted_base).resolve())
+        elif a.trusted_rev:
+            base = Base(rev=a.trusted_rev, candidate=root)
+        elif a.production_root_is_trusted_base:
+            base = None
+        else:
+            raise ToolError("name the trusted base: --trusted-base DIR, --trusted-rev COMMIT, or "
+                            "--production-root-is-trusted-base for a reviewed tree")
         work = Path(tempfile.mkdtemp(dir=a.tmp_dir))
+        side, _ = prepare(root, base, a.toolchain, None, work)
         data = scan(side, work, a.modules)
     except (OSError, ValueError, ToolError) as e:
         print(f"axiom_check: {e}", file=sys.stderr)

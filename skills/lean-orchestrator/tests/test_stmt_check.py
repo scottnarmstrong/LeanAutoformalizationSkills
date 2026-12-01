@@ -4,12 +4,18 @@ reported as DIFFERENT or as an error, never as MATCH.
 
 Set STMT_CHECK_TEST_TOOLCHAIN (e.g. leanprover/lean4:v4.35.0) to pin the toy's toolchain;
 otherwise the elan default is used."""
+import contextlib
+import hashlib
 import importlib.util
+import io
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -19,6 +25,10 @@ TRUSTED = "--production-root-is-trusted-base"
 spec = importlib.util.spec_from_file_location("stmt_check", SCRIPT)
 sc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sc)
+sys.modules['stmt_check'] = sc
+spec = importlib.util.spec_from_file_location("axiom_check", AXIOM_CHECK)
+AX = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(AX)
 
 
 class Parsing(unittest.TestCase):
@@ -88,21 +98,114 @@ class Parsing(unittest.TestCase):
         self.assertEqual(sc.clash(err), "modules Toy.DefA and Toy.DefB both declare Toy.P; they "
                                         "cannot be imported together")
 
-    def test_trust_roots(self):
+    def test_config_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             prod, base = Path(tmp) / "prod", Path(tmp) / "base"
             prod.mkdir(), base.mkdir()
-            with self.assertRaisesRegex(sc.ToolError, "is the production package"):
-                sc.trust_roots(prod, prod / ".")
-            sc.trust_roots(prod, base)                                  # lakefile.toml: nothing runs
-            (prod / "lakefile.lean").write_text("import Lake\n#eval 1\n")
-            with self.assertRaisesRegex(sc.ToolError, "lakefile.lean"):
-                sc.trust_roots(prod, base)
-            (base / "lakefile.lean").write_text("import Lake\n")
-            with self.assertRaisesRegex(sc.ToolError, "lakefile.lean"):
-                sc.trust_roots(prod, base)
-            (base / "lakefile.lean").write_text("import Lake\n#eval 1\n")
-            sc.trust_roots(prod, base)
+            for d in (prod, base):
+                (d / "lakefile.toml").write_text('name = "toy"\n')
+                (d / "lake-manifest.json").write_text('{"packages": []}')
+            self.assertEqual(sc.check_config(prod, sc.Base(directory=base)), b'{"packages": []}')
+            cases = [("lakefile.toml", 'name = "toy"\n[[require]]\nname = "evil"\npath = "evil"\n',
+                      "lakefile.toml (differs)"),
+                     ("lakefile.lean", "import Lake\n", "lakefile.lean (absent from the trusted base)"),
+                     ("lean-toolchain", "/some/dir\n", "lean-toolchain (absent from the trusted base)")]
+            for name, text, why in cases:
+                (prod / name).write_text(text)
+                with self.assertRaisesRegex(sc.ToolError, re.escape(why)):
+                    sc.check_config(prod, sc.Base(directory=base))
+                (base / name).write_text(text)                          # the same on both sides
+                sc.check_config(prod, sc.Base(directory=base))
+            (prod / "lake-manifest.json").unlink()
+            with self.assertRaisesRegex(sc.ToolError, r"lake-manifest.json \(missing in the candidate\)"):
+                sc.check_config(prod, sc.Base(directory=base))
+            (base / "lake-manifest.json").unlink()
+            with self.assertRaisesRegex(sc.ToolError, "missing on both sides"):
+                sc.check_config(prod, sc.Base(directory=base))
+
+    def test_dependency_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prod, base, shared = Path(tmp) / "prod", Path(tmp) / "base", Path(tmp) / "shared"
+            manifest = json.dumps({"packagesDir": ".lake/packages", "packages": [
+                {"type": "path", "name": "dep", "dir": "./dep"},
+                {"type": "git", "name": "lib", "url": "x"}]}).encode()
+            for d in (prod, base):
+                (d / "dep").mkdir(parents=True)
+                (d / "dep" / "lakefile.lean").write_text("import Lake\n")
+                (d / ".lake").mkdir()
+                (d / ".lake" / "packages").symlink_to(shared, target_is_directory=True)
+            (shared / "lib").mkdir(parents=True)
+            self.assertEqual(sc.dependency_dirs(prod, manifest), ["dep", ".lake/packages/lib"])
+            ok = sc.check_dependencies(prod, sc.Base(directory=base), manifest)
+            self.assertEqual(ok, [str((prod / "dep").resolve()), str((shared / "lib").resolve())])
+            (prod / "dep" / "lakefile.lean").write_text("import Lake\n#eval 1\n")
+            (prod / ".lake" / "packages").unlink()
+            (prod / ".lake" / "packages").mkdir()
+            (prod / ".lake" / "packages" / "lib").mkdir()
+            (prod / ".lake" / "packages" / "lib" / "lakefile.lean").write_text("import Lake\n")
+            (prod / ".lake" / "packages" / "extra").mkdir()             # not in the manifest: checked too
+            with self.assertRaises(sc.ToolError) as e:
+                sc.check_dependencies(prod, sc.Base(directory=base), manifest)
+            msg = str(e.exception)
+            self.assertIn("dep (lakefile.lean: contents)", msg)     # every difference listed
+            self.assertIn(".lake/packages/lib (.: entries ['lakefile.lean'])", msg)
+            self.assertIn(".lake/packages/extra (present on one side only)", msg)
+            with self.assertRaisesRegex(sc.ToolError, "inside the candidate; no base directory"):
+                base_rev = sc.Base.__new__(sc.Base)
+                base_rev.dir = None
+                sc.check_dependencies(prod, base_rev, manifest)
+
+    def test_trust_paths(self):
+        prod = types.SimpleNamespace(root=Path("/c"), project_dirs=["/c/.lake/build/lib/lean"])
+        draft = types.SimpleNamespace(path=["/b/.lake/build/lib/lean", "/c/.lake/build/lib/lean"])
+        with self.assertRaisesRegex(sc.ToolError, "contains the production build"):
+            sc.trust_paths(prod, draft)
+        sc.trust_paths(prod, types.SimpleNamespace(path=["/b/.lake/build/lib/lean"]))
+
+    def test_trust_paths_called(self):
+        # The same through main(): a base whose search path holds the candidate's build is
+        # refused before anything is compared (kills a mutation that drops the call).
+        class Side:
+            def __init__(self, root, tc, dirs, cands):
+                self.root, self.project_dirs = root, [str(root / ".lake/build/lib/lean")]
+                self.path = [str(p / ".lake/build/lib/lean") for p in {root, prod}]
+
+            def check_path(self, accepted):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prod, base = Path(tmp) / "prod", Path(tmp) / "base"
+            for d in (prod, base):
+                d.mkdir()
+                (d / "lakefile.toml").write_text('name = "toy"\n')
+                (d / "lake-manifest.json").write_text('{"packages": []}')
+            draft = Path(tmp) / "d.lean"
+            draft.write_text("theorem t : True := by sorry\n")
+            saved = sc.LeanSide, sc.Toolchain
+            sc.LeanSide, sc.Toolchain = Side, lambda *a: None
+            try:
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    code = sc.main(["--root", str(prod), "--draft-root", str(base), "--tmp-dir", tmp,
+                                    str(draft), "M"])
+            finally:
+                sc.LeanSide, sc.Toolchain = saved
+            self.assertEqual(code, 2, err.getvalue())
+            self.assertIn("contains the production build", err.getvalue())
+
+    def test_driver_hash_recorded(self):
+        self.assertEqual(hashlib.sha256(sc.DRIVER.read_bytes()).hexdigest(), sc.DRIVER_SHA256)
+
+    def test_axiom_check_needs_a_trusted_base(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(AX.main(["--root", ".", "M"]), 2)
+        self.assertIn("name the trusted base", err.getvalue())
+
+    def test_no_abbreviations(self):
+        for script in (sc, AX):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                script.main(["--prod", "d.lean", "M"])
 
 
 PROD = """module
@@ -344,20 +447,127 @@ class ToyPackage(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("MODULE_ERRORS stale build", out)
         self.assertNotIn("MATCH", out)
-        p = subprocess.run([sys.executable, "-B", str(AXIOM_CHECK), "--root", str(stale), "Toy.S"],
+        p = subprocess.run([sys.executable, "-B", str(AXIOM_CHECK), "--root", str(stale),
+                            "--trusted-base", str(self.base), "Toy.S"],
                            capture_output=True, text=True)
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertIn("stale build", p.stderr)
 
     def test_axiom_check_names_clashing_modules(self):
-        p = subprocess.run([sys.executable, "-B", str(AXIOM_CHECK), "--root", str(self.root),
+        p = subprocess.run([sys.executable, "-B", str(AXIOM_CHECK), "--root", str(self.root), TRUSTED,
                             "Toy.DefA", "Toy.DefB"], capture_output=True, text=True)
         self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
         self.assertIn("modules Toy.DefA and Toy.DefB both declare Toy.P", p.stderr)
-        p = subprocess.run([sys.executable, "-B", str(AXIOM_CHECK), "--root", str(self.root),
+        p = subprocess.run([sys.executable, "-B", str(AXIOM_CHECK), "--root", str(self.root), TRUSTED,
                             "Toy.Evil2Uses"], capture_output=True, text=True)
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertIn("AXIOMS Toy.Evil2Uses Toy.bad ['sorryAx']", p.stdout)
+
+    # -- R1: nothing of the candidate's Lake configuration runs; the base's tools are used
+
+    def candidate(self, name, source=None):
+        path = Path(self.tmp.name) / name
+        shutil.copytree(source or self.base, path, symlinks=True)
+        return path
+
+    def evil_lakefile(self, package):
+        marker = Path(self.tmp.name) / f"LAKEFILE_RAN_{package}"
+        marker.unlink(missing_ok=True)
+        return marker, (f"import Lake\nopen Lake DSL\npackage {package}\n"
+                        f"#eval show IO Unit from IO.FS.writeFile \"{marker}\" \"ran\"\n")
+
+    def refused(self, root, *expected, draft_root=None):
+        code, out = self.run_check(DRAFT_USES, "--draft-root", str(draft_root or self.base),
+                                   modules=("Toy.Defs",), root=root)
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("MATCH", out)
+        for e in expected:
+            self.assertIn(e, out)
+        p = subprocess.run([sys.executable, "-B", str(AXIOM_CHECK), "--root", str(root), "--trusted-base",
+                            str(draft_root or self.base), "Toy.Defs"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        for e in expected:
+            self.assertIn(e, p.stderr)
+
+    def test_require_in_lakefile_toml(self):
+        cand = self.candidate("r1a")
+        marker, text = self.evil_lakefile("evil")
+        (cand / "evil").mkdir()
+        (cand / "evil" / "lakefile.lean").write_text(text)
+        with (cand / "lakefile.toml").open("a") as f:
+            f.write('\n[[require]]\nname = "evil"\npath = "evil"\n')
+        m = json.loads((cand / "lake-manifest.json").read_text())
+        m["packages"].append({"type": "path", "scope": "", "name": "evil", "manifestFile": "lake-manifest.json",
+                              "inherited": False, "dir": "./evil", "configFile": "lakefile.lean"})
+        (cand / "lake-manifest.json").write_text(json.dumps(m))
+        self.refused(cand, "lakefile.toml (differs)", "lake-manifest.json (differs)", "nothing was run")
+        self.assertFalse(marker.exists(), "the candidate's lake configuration ran")
+
+    def test_path_dependency_with_identical_lakefile(self):
+        base = Path(self.tmp.name) / "r1b-base"
+        (base / "dep").mkdir(parents=True)
+        (base / "dep" / "lakefile.lean").write_text("import Lake\nopen Lake DSL\npackage dep\n")
+        (base / "lakefile.lean").write_text('import Lake\nopen Lake DSL\npackage toy\nrequire dep from "dep"\n'
+                                            "@[default_target] lean_lib Toy\n")
+        if os.environ.get("STMT_CHECK_TEST_TOOLCHAIN"):
+            (base / "lean-toolchain").write_text(os.environ["STMT_CHECK_TEST_TOOLCHAIN"] + "\n")
+        (base / "Toy").mkdir()
+        (base / "Toy" / "Defs.lean").write_text(DEFS)
+        p = subprocess.run(["lake", "build", "Toy.Defs"], cwd=base, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        cand = self.candidate("r1b", base)
+        draft = "namespace Toy\ntheorem fresh : True := by sorry\nend Toy\n"
+        code, out = self.run_check(draft, "--draft-root", str(base), modules=("Toy.Defs",), root=cand)
+        self.assertIn("NOT_PROVED Toy.fresh", out)                   # control: an identical copy is accepted
+        self.assertNotIn("Lake configuration", out)
+        marker, text = self.evil_lakefile("dep")
+        (cand / "dep" / "lakefile.lean").write_text(text)
+        self.assertEqual((cand / "lakefile.lean").read_bytes(), (base / "lakefile.lean").read_bytes())
+        self.refused(cand, "dependency directories", "dep (", draft_root=base)
+        self.assertFalse(marker.exists(), "the candidate's dependency lakefile ran")
+
+    def test_lean_toolchain_directory(self):
+        cand = self.candidate("r1c")
+        fake, marker = Path(self.tmp.name) / "faketc", Path(self.tmp.name) / "FAKE_TOOLCHAIN_RAN"
+        (fake / "bin").mkdir(parents=True, exist_ok=True)
+        for tool in ("lake", "lean"):
+            (fake / "bin" / tool).write_text(f"#!/bin/sh\necho ran > {marker}\n")
+            (fake / "bin" / tool).chmod(0o755)
+        (cand / "lean-toolchain").write_text(str(fake) + "\n")
+        self.refused(cand, "lean-toolchain (")
+        self.assertFalse(marker.exists(), "a toolchain named by the candidate ran")
+
+    def test_missing_manifest(self):
+        cand = self.candidate("r1e")
+        (cand / "lake-manifest.json").unlink()
+        self.refused(cand, "lake-manifest.json (missing in the candidate)")
+
+    def test_driver_edited_or_inside_candidate(self):
+        copy = Path(self.tmp.name) / "edited-scripts"
+        copy.mkdir(exist_ok=True)
+        for f in ("stmt_check.py", "axiom_check.py", "StmtCheckDriver.lean"):
+            shutil.copy(SCRIPT.with_name(f), copy / f)
+        with (copy / "StmtCheckDriver.lean").open("a") as f:
+            f.write("\n-- edited\n")
+        path = Path(self.tmp.name) / "draft-d.lean"
+        path.write_text(DRAFT_USES)
+        p = subprocess.run([sys.executable, "-B", str(copy / "stmt_check.py"), "--root", str(self.root),
+                            "--draft-root", str(self.base), str(path), "Toy.Uses"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("does not have the recorded SHA-256", p.stderr)
+        p = subprocess.run([sys.executable, "-B", str(copy / "axiom_check.py"), "--root", str(self.root),
+                            TRUSTED, "Toy.Uses"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("does not have the recorded SHA-256", p.stderr)
+        cand = self.candidate("r1d")
+        inner = cand / "scripts"
+        inner.mkdir()
+        for f in ("stmt_check.py", "axiom_check.py", "StmtCheckDriver.lean"):
+            shutil.copy(SCRIPT.with_name(f), inner / f)
+        p = subprocess.run([sys.executable, "-B", str(inner / "stmt_check.py"), "--root", str(cand),
+                            "--draft-root", str(self.base), str(path), "Toy.Defs"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("lies inside the candidate", p.stderr)
 
     def test_only_and_pass(self):
         code, out = self.run_check(DRAFT, "--only", "same,Toy.num", "--skip", "num")

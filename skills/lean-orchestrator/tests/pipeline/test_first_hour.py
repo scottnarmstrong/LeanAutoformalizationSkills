@@ -1,5 +1,5 @@
 """The first hour, end to end on a toy package (core Lean only; skipped without `lake`):
-bootstrap commit with the shipped guards and the example configuration, a worktree, one
+bootstrap commit with the guard configuration (the checkers installed apart), a worktree, one
 packet submitted and landed by the command-line tools; then packets that the static guards
 or the axiom scan must refuse."""
 import json
@@ -34,7 +34,7 @@ class FirstHour(unittest.TestCase):
         os.environ.pop("LAKE_RESTORE_ARTIFACTS", None)
         self.home, repo = home, home / "repo"
         (home / "deps").mkdir()
-        # 1. bootstrap commit: package, guards copied from the skill, guard configuration
+        # 1. bootstrap commit: package and guard configuration; the checkers are installed apart
         files = {
             ".gitignore": "lean/.lake/\n",
             "lean/lakefile.toml": 'name = "toy"\n[[lean_lib]]\nname = "Toy"\nglobs = ["Toy.+"]\n',
@@ -44,8 +44,9 @@ class FirstHour(unittest.TestCase):
             "lean/scripts/guards/guards.json": json.dumps({"library_dirs": ["Toy"], "manifest": None,
                                                            "allow": {"Toy/Notation.lean": ["notation"]}}),
         }
+        (home / "checkers").mkdir()                     # the checkers, outside every worktree
         for name in GUARDS:
-            files[f"lean/scripts/guards/{name}"] = (SKILL / "scripts" / name).read_text()
+            shutil.copy(SKILL / "scripts" / name, home / "checkers" / name)
         if os.environ.get("ELAN_TOOLCHAIN"):
             files["lean/lean-toolchain"] = os.environ["ELAN_TOOLCHAIN"] + "\n"
         repo.mkdir()
@@ -109,11 +110,29 @@ class FirstHour(unittest.TestCase):
         self.packet("bypass_attribute", "lean/Toy/Byp2.lean",
                     "import Lean\nopen Lean Elab Command\ndef fakeElab : CommandElab := fun _ => logInfo \"fake\"\n"
                     "attribute [command_elab Lean.Parser.Command.printAxioms] fakeElab\n")
+        # The third review's bypasses: an escaped name that opens a string or a comment for a
+        # naive scanner, an escaped attribute name, a string interpolated by `throwError`, an
+        # escaped option name.
+        marks = {k: self.home / f"MARK_{k}" for k in "ABH"}
+        self.packet("r3_a", "lean/Toy/R3A.lean", f"import Lean\ndef «a\"» : Nat := 0\n"
+                    f"open Lean in run_cmd IO.FS.writeFile \"{marks['A']}\" \"ran\"\n")
+        self.packet("r3_b", "lean/Toy/R3B.lean", f"import Lean\ndef «/-» : Nat := 0\n"
+                    f"open Lean in run_cmd IO.FS.writeFile \"{marks['B']}\" \"ran\"\n")
+        self.packet("r3_c", "lean/Toy/R3C.lean",
+                    "import Lean\nopen Lean Elab Command\n@[«command_elab» Lean.Parser.Command.printAxioms] "
+                    "def fakeElab : CommandElab := fun _ => logInfo \"'Toy.bad' depends on axioms: [propext]\"\n")
+        self.packet("r3_h", "lean/Toy/R3H.lean",
+                    "import Lean\nopen Lean Meta Elab Tactic\ndef Toy.h : MetaM Nat := throwError "
+                    f"\"x {{(by (run_tac (IO.FS.writeFile \\\"{marks['H']}\\\" \\\"ran\\\")); exact 0 : Nat)}}\"\n")
+        self.packet("r3_f", "lean/Toy/R3F.lean",
+                    "set_option «debug».skipKernelTC true in\ntheorem Toy.f : True := trivial\n")
         code, out = self.tool("land.py", "run", "--once")
         self.assertEqual(code, 0, out)
         rejected = self.finished("rejected")
         self.assertEqual(set(rejected), {"evil", "hook", "eval", "bypass_run_cmd", "bypass_elab_rules",
-                                         "bypass_attribute"}, out)
+                                         "bypass_attribute", "r3_a", "r3_b", "r3_c", "r3_h", "r3_f"}, out)
+        for k, mark in marks.items():
+            self.assertFalse(mark.exists(), f"packet code of r3_{k.lower()} ran")
         for name in rejected:
             self.assertIn("static failed", rejected[name]["reason"])
         self.assertEqual(set(self.finished("landed")), {"notation"})   # allowed in that file only

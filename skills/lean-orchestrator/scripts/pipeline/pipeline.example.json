@@ -1,5 +1,5 @@
 {
-  "_comment": "Copy and edit. $VARS are expanded; relative paths are relative to this file. static_cmd gets --base REF appended and axiom_cmd --changed REF, unless they contain {base} or {modules}; hq_cmd may exit 3 (nothing changed) and must not commit. scripts/guards/ holds a copy of this skill's scripts/ (static_checks.py, check_frozen_anchors.py, check_duplicate_names.py, axiom_check.py, stmt_check.py, StmtCheckDriver.lean) and guards.json (assets/guards.example.json). approvals_dir, queue_dir and integration_worktree must not be writable by provers.",
+  "_comment": "Copy and edit. $VARS are expanded; relative paths are relative to this file. static_cmd gets --base REF appended and axiom_cmd --changed REF, unless they contain {base} or {modules}; hq_cmd may exit 3 (nothing changed) and must not commit. $CAMPAIGN_HOME/checkers/ holds a copy of this skill's scripts/ (static_checks.py, check_frozen_anchors.py, check_duplicate_names.py, axiom_check.py, stmt_check.py, StmtCheckDriver.lean), outside every worktree: a checker inside a checked tree is refused. The package holds only scripts/guards/guards.json (assets/guards.example.json, a protected path, read from the trusted commit). approvals_dir, queue_dir, integration_worktree and the checkers must not be writable by provers.",
   "repo": "$CAMPAIGN_HOME/repo",
   "branch": "lean-campaign",
   "remote": "origin",
@@ -11,8 +11,8 @@
   "packages_dir": "$CAMPAIGN_HOME/deps",
   "approvals_dir": "$CAMPAIGN_HOME/approvals",
   "require_review": false,
-  "static_cmd": ["python3", "scripts/guards/static_checks.py", "--config", "scripts/guards/guards.json"],
-  "axiom_cmd": ["python3", "scripts/guards/axiom_check.py", "{modules}"],
+  "static_cmd": ["python3", "$CAMPAIGN_HOME/checkers/static_checks.py", "--config", "scripts/guards/guards.json"],
+  "axiom_cmd": ["python3", "$CAMPAIGN_HOME/checkers/axiom_check.py", "--trusted-rev", "{base}", "{modules}"],
   "hq_cmd": null,
   "build_threads": 4,
   "push": false,
