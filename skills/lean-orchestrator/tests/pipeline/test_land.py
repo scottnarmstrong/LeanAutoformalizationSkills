@@ -156,6 +156,7 @@ class LandTest(unittest.TestCase):
         py = [sys.executable]
         config = {"repo": "repo", "branch": "campaign", "library": "Toy", "integration_worktree": "wt/_int",
                   "worktree_root": "wt", "queue_dir": "queue", "packages_dir": "packages",
+                  "approvals_dir": "approvals",
                   "static_cmd": py + ["scripts/static.py"], "axiom_cmd": py + ["scripts/axiom.py"],
                   "hq_cmd": py + ["scripts/hq.py"], "push": True, "build_threads": 2,
                   "non_lean_globs": ["*.md"], "coauthor": {"default": "Co-Authored-By: Bot <bot@example.invalid>"}}
@@ -176,7 +177,9 @@ class LandTest(unittest.TestCase):
                                capture_output=True, text=True)
             self.worker_output = p.stdout + p.stderr
         if submit:
-            L.submit(self.cfg, name, list(files), summary or f"do {name}", **flags)
+            entry = L.submit(self.cfg, name, list(files), summary or f"do {name}", **flags)
+            if flags.get("policy"):
+                L.approve(self.cfg, "policy", name, json.loads(entry.read_text())["tip"])
         return tree
 
     def land(self):
@@ -267,19 +270,45 @@ class LandTest(unittest.TestCase):
         guard = self.work("g", {"lean/scripts/pin.txt": "2\n"}, submit=False)
         with self.assertRaisesRegex(W.PipelineError, "--policy"):
             L.submit(self.cfg, "g", ["lean/scripts"], "s")
-        # an entry whose policy flag is missing is refused by the integrator as well
-        entry = L.submit(self.cfg, "g", ["lean/scripts"], "s", policy=True)
+        # without an approval of its tip the packet waits, whatever its queue entry says
+        entry = L.submit(self.cfg, "g", ["lean/scripts"], "s\x1b[2J\nline", policy=True)
         data = json.loads(entry.read_text())
-        entry.write_text(json.dumps({**data, "policy": False}))
+        self.assertEqual(data["summary"], "s [2J line")                 # control characters dropped
         before = self.tip()
         self.land()
-        self.assertIn("--policy", self.entries("rejected")["g"]["reason"])
+        self.assertEqual([p.name for p in L.queued(self.cfg)], [entry.name])
         self.assertEqual(self.tip(), before)
-        # reviewed: the checkers trust the new pin
-        L.submit(self.cfg, "g", ["lean/scripts"], "s", policy=True)
+        self.assertEqual(L.status(self.cfg)["queue"][0]["awaiting"], ["policy"])
+        # an approval of another tip or name, or with the wrong text, does not count
+        L.approve(self.cfg, "policy", "other", data["tip"])
+        (self.cfg.approvals_dir / f"{data['tip']}.policy").write_text(f"OK g {data['tip']}\n")
+        L.approve(self.cfg, "review", "g", data["tip"])
+        self.land()
+        self.assertEqual(self.tip(), before)
+        # approved: lands, and the checkers trust the new pin
+        L.approve(self.cfg, "policy", "g", data["tip"])
         self.land()
         self.assertIn("g", self.entries("landed"), self.output)
         self.assertEqual((guard / "lean/scripts/pin.txt").read_text(), "2\n")
+        # a config without approvals_dir refuses protected changes at submission
+        cfg = json.loads(self.config.read_text())
+        del cfg["approvals_dir"]
+        self.config.write_text(json.dumps(cfg))
+        commit(guard, {"lean/scripts/pin.txt": "3\n"})
+        with self.assertRaisesRegex(W.PipelineError, "approvals_dir"):
+            L.submit(W.Config(self.config), "g", ["lean/scripts"], "s", policy=True)
+
+    def test_required_review(self):
+        cfg = json.loads(self.config.read_text())
+        self.config.write_text(json.dumps({**cfg, "require_review": True}))
+        self.cfg = W.Config(self.config)
+        self.work("r", {"lean/Toy/R.lean": "def r : Nat := 1\n"})
+        tip = json.loads(L.queued(self.cfg)[0].read_text())["tip"]
+        self.land()
+        self.assertEqual(self.entries("landed"), {})
+        L.approve(self.cfg, "review", "r", tip)
+        self.land()
+        self.assertIn("r", self.entries("landed"), self.output)
 
     def test_warnings(self):
         warn = "def w (x : Nat) : Nat := 1\n"

@@ -1,0 +1,7 @@
+{
+  "_comment": "Configuration of scripts/static_checks.py; copy to the package (a protected path, e.g. scripts/guards/guards.json). It is read from the trusted base commit. allow: glob -> token names exempted there; extra_tokens: name -> regex.",
+  "library_dirs": ["MyLibrary"],
+  "manifest": "frozen-anchors.json",
+  "allow": {"MyLibrary/Notation.lean": ["notation"]},
+  "extra_tokens": {}
+}

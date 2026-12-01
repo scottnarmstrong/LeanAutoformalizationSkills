@@ -84,6 +84,20 @@ class WorktreeTest(unittest.TestCase):
         W.cmd_remove(self.cfg, "p1", force=True)
         self.assertEqual(W.git(self.cfg.repo, "branch", "--list", "work/p1"), "")
 
+    def test_remove_refuses_ignored_files(self):
+        path = W.cmd_new(self.cfg, "p2", None)
+        exclude = Path(W.git(path, "rev-parse", "--git-path", "info/exclude"))
+        exclude = exclude if exclude.is_absolute() else path / exclude
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text("*.log\n")
+        (path / "lean" / ".lake" / "build").mkdir(parents=True)
+        (path / "lean" / ".lake" / "build" / "x.log").write_text("build output\n")
+        W.cmd_remove(self.cfg, "p2", force=False)                    # only build output: fine
+        path = W.cmd_new(self.cfg, "p2", None)
+        (path / "lean" / "notes.log").write_text("my notes\n")
+        with self.assertRaisesRegex(W.PipelineError, "ignored files outside .lake/.*notes.log"):
+            W.cmd_remove(self.cfg, "p2", force=False)
+
     def test_sync(self):
         path = W.cmd_new(self.cfg, "p1", None)
         tip = commit(self.cfg.repo, {"lean/B.lean": "def b := 2\n"})

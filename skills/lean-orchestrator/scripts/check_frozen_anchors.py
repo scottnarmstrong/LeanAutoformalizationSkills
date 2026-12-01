@@ -67,7 +67,8 @@ def explicit_binders(prefix: str) -> list[str] | None:
     """Explicit binder names, in order, of the one theorem header that ends the frozen prefix."""
     prefix = re.sub(r"(?s)/-.*?-/", " ", prefix)
     prefix = re.sub(r"--[^\n]*", " ", prefix)
-    starts = list(re.finditer(r"(?m)^[ \t]*(?:theorem|lemma)[ \t]+[^\s({\[:]+", prefix))
+    starts = list(re.finditer(r"(?m)^[ \t]*(?:@\[[^\]\n]*\][ \t]*)*(?:(?:protected|private|public|"
+                              r"noncomputable|nonrec)[ \t]+)*(?:theorem|lemma)[ \t]+[^\s({\[:]+", prefix))
     if len(starts) != 1:
         return None
     names: list[str] = []

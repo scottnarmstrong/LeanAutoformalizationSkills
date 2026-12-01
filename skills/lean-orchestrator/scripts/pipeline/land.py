@@ -4,6 +4,9 @@
   submit NAME --owned PATH... --summary S [--interface] [--policy] [--engine E]
       Check that everything worktree NAME changed (committed or not) lies in the owned
       repo-relative paths, commit it on work/NAME and queue the tip.
+  approve NAME TIP --kind policy|review
+      Record an approval of exactly that tip in approvals_dir (run by the orchestrator or the
+      review runner, never by a prover).
   run --once | --loop [--interval S]
       Merge all queued packets (FIFO; an --interface packet lands alone, first) into a candidate
       in the integration worktree; run the static checks, `lake build`, the zero-warning rule and
@@ -21,7 +24,18 @@ Commands run in the integration package directory.  static_cmd gets `--base REF`
 `--changed REF` appended unless the command contains {base} or {modules}; a failure should name
 the offending files or modules.  hq_cmd may exit 3 ("nothing to change").  Changes to scripts/,
 the lakefile, manifest, toolchain, .gitignore, frozen files or the frozen manifest are refused
-unless the packet was submitted with --policy (reviewed by the orchestrator).
+at submission unless the packet asks for review with --policy; the integrator lands such a
+packet only when approvals_dir holds `<tip>.policy` reading `POLICY_OK NAME TIP`.  With
+require_review, every packet also needs `<tip>.review` reading `REVIEW_OK NAME TIP`.  A packet
+without its approval waits in the queue.  The flags in a queue entry are never trusted.
+
+Trust.  The approvals, the queue and the integration worktree must not be writable by
+provers: run the integrator and the approvals as another user, and let provers submit through
+a wrapper that runs `submit` as that user (the queue entry carries the owned paths).  A
+landing is a fast filter, not evidence: the shared artifact cache, the .trace files of the
+worktrees and the Lean code being built are all prover-writable inputs.  Credit rests on the
+nightly clean rebuild in a fresh clone with a private empty cache, its kernel replay and the
+axiom scan.
 """
 from __future__ import annotations
 
@@ -227,6 +241,7 @@ class Packet:
     data: dict
     files: tuple[str, ...] = ()
     modules: frozenset = frozenset()
+    policy_ok: bool = False          # protected files approved for exactly this tip
 
     @property
     def name(self) -> str:
@@ -299,6 +314,38 @@ def protected_files(cfg: Config, tree: Path, files: list[str], refs: tuple[str, 
     return result
 
 
+def clean_text(text: str) -> str:
+    """One line without control characters (summaries are printed by `status`)."""
+    return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", str(text)).split())
+
+
+APPROVAL_KINDS = ("policy", "review")
+
+
+def approval_path(cfg: Config, kind: str, tip: str) -> Path | None:
+    if not cfg.approvals_dir or kind not in APPROVAL_KINDS or not re.fullmatch(r"[0-9a-f]{40,64}", tip):
+        return None
+    return Path(cfg.approvals_dir) / f"{tip}.{kind}"
+
+
+def approved(cfg: Config, kind: str, name: str, tip: str) -> bool:
+    path = approval_path(cfg, kind, tip)
+    try:
+        first = path.read_text(encoding="utf-8").splitlines()[0] if path else ""
+    except (OSError, IndexError):
+        return False
+    return first.strip() == f"{kind.upper()}_OK {name} {tip}"
+
+
+def approve(cfg: Config, kind: str, name: str, tip: str) -> Path:
+    path = approval_path(cfg, kind, tip)
+    if path is None:
+        raise PipelineError("approve needs approvals_dir in the config, a kind policy|review and a full tip")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{kind.upper()}_OK {name} {tip}\n{utcnow()}\n", encoding="utf-8")
+    return path
+
+
 def coauthor(cfg: Config, engine: str | None) -> str:
     c = cfg.coauthor
     return c.get(engine or "", c.get("default", "")) if isinstance(c, dict) else c
@@ -307,7 +354,7 @@ def coauthor(cfg: Config, engine: str | None) -> str:
 def submit(cfg: Config, name: str, owned: list[str], summary: str, interface: bool = False,
            policy: bool = False, engine: str | None = None) -> Path:
     tree, owned = existing_worktree(cfg, name), clean_owned(owned)
-    summary = " ".join(summary.split())
+    summary = clean_text(summary)
     if not summary:
         raise PipelineError("empty summary")
     if run_git(tree, "rev-parse", "--verify", "-q", "MERGE_HEAD", check=False).returncode == 0:
@@ -324,7 +371,9 @@ def submit(cfg: Config, name: str, owned: list[str], summary: str, interface: bo
     if guarded and not policy:
         raise PipelineError("refused: these files are protected (guards, pipeline scripts, lakefile, "
                             "manifest, toolchain, frozen files); an orchestrator-reviewed change needs "
-                            "--policy:\n  " + "\n  ".join(guarded[:30]))
+                            "--policy and an approval of its tip:\n  " + "\n  ".join(guarded[:30]))
+    if guarded and not cfg.approvals_dir:
+        raise PipelineError("refused: protected files changed and the config has no approvals_dir")
     if dirty:
         paths = "".join(f + "\0" for f in dirty)
         run_git(tree, "update-index", "--add", "--remove", "-z", "--stdin", stdin=paths)
@@ -535,7 +584,8 @@ class Integrator:
     # -- packets
 
     def load(self, base: str) -> tuple[list[Packet], list[Packet], list[tuple[Packet, str]]]:
-        """(ready packets, already landed, invalid with reason)."""
+        """(ready packets, already landed, invalid with reason); packets waiting for an
+        approval are in none of them."""
         ready, landed, invalid = [], [], []
         for path in queued(self.cfg):
             try:
@@ -544,7 +594,10 @@ class Integrator:
                 name, tip, owned = d["name"], d["tip"], clean_owned(d["owned"])
                 if not re.fullmatch(r"[0-9a-f]{40,64}", tip) or not isinstance(name, str):
                     raise ValueError("bad name or tip")
-                d["summary"], d["submitted_ns"] = str(d["summary"]), int(d["submitted_ns"])
+                d["summary"], d["submitted_ns"] = clean_text(d["summary"]), int(d["submitted_ns"])
+                d["name"] = clean_text(name)
+                if d["name"] != name or not name:
+                    raise ValueError("bad name")
             except FileNotFoundError:
                 continue
             except (ValueError, KeyError, TypeError, PipelineError) as e:
@@ -565,10 +618,15 @@ class Integrator:
                 guarded = protected_files(self.cfg, self.cfg.repo, list(packet.files), (base,))
                 if outside:
                     invalid.append((packet, f"changes outside the owned paths: {outside[:10]}"))
-                elif guarded and d.get("policy") is not True:
-                    invalid.append((packet, "protected files changed without --policy (orchestrator "
-                                            f"review required): {guarded[:10]}"))
+                elif guarded and not self.cfg.approvals_dir:
+                    invalid.append((packet, "protected files changed and the config has no "
+                                            f"approvals_dir: {guarded[:10]}"))
+                elif guarded and not approved(self.cfg, "policy", name, tip):
+                    continue                     # waits for the orchestrator's approval
+                elif self.cfg.require_review and not approved(self.cfg, "review", name, tip):
+                    continue                     # waits for the review
                 else:
+                    packet.policy_ok = bool(guarded)
                     ready.append(packet)
         return ready, landed, invalid
 
@@ -596,7 +654,7 @@ class Integrator:
     def trusted_base(self, checked: str, packets: list[Packet]) -> str:
         """The ref the checkers trust: `checked`, plus (as a dangling commit) the protected
         non-Lean files of the orchestrator-reviewed --policy packets in the candidate."""
-        files = sorted({f for p in packets if p.data.get("policy") is True
+        files = sorted({f for p in packets if p.policy_ok
                         for f in protected_files(self.cfg, self.tree, list(p.files), (checked, "HEAD"))
                         if not f.endswith(".lean")})
         if not files:
@@ -915,7 +973,12 @@ def status(cfg: Config) -> dict:
     for path in queued(cfg):
         d = read_json(path)
         if d:
-            queue.append({**{k: d.get(k) for k in ("name", "tip", "summary", "interface", "policy")},
+            name, tip = clean_text(d.get("name", "")), str(d.get("tip", ""))
+            waiting = [k for k in APPROVAL_KINDS if (k == "review" and cfg.require_review
+                       or k == "policy" and d.get("policy")) and not approved(cfg, k, name, tip)]
+            queue.append({"name": name, "tip": tip, "summary": clean_text(d.get("summary", "")),
+                          "interface": d.get("interface") is True, "policy": d.get("policy") is True,
+                          "awaiting": waiting,
                           "wait_seconds": round(now - d.get("submitted_ns", 0) / 1e9)})
     ledger = run_git(cfg.repo, "show", f"{cfg.branch}:{cfg.prefix}{LEDGER}", check=False)
     landings = []
@@ -926,7 +989,8 @@ def status(cfg: Config) -> dict:
             continue
     rejected = [d for p in sorted((cfg.queue_dir / "rejected").glob("*.json")) if (d := read_json(p))]
     return {"integrator": state, "queue": queue, "landings": landings,
-            "rejected": [{k: d.get(k) for k in ("name", "finished", "reason", "log_tail")}
+            "rejected": [{k: clean_text(d.get(k, "")) if k == "name" else d.get(k)
+                          for k in ("name", "finished", "reason", "log_tail")}
                          for d in rejected[-10:]], "rejected_total": len(rejected)}
 
 
@@ -939,6 +1003,7 @@ def print_status(s: dict) -> None:
     print(f"queue ({len(s['queue'])}):")
     for q in s["queue"]:
         flags = "".join(f" [{f}]" for f in ("interface", "policy") if q[f])
+        flags += "".join(f" [awaiting {k} approval]" for k in q["awaiting"])
         print(f"  {q['name']}{flags} waiting {q['wait_seconds']}s: {q['summary']}")
     print("last landings:")
     for r in s["landings"]:
@@ -959,6 +1024,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--interface", action="store_true", help="changes interfaces: land alone, first")
     p.add_argument("--policy", action="store_true", help="orchestrator-reviewed change of protected files")
     p.add_argument("--engine", help="who produced the work (selects the co-author line)")
+    p = sub.add_parser("approve", help="approve one tip (orchestrator or review runner only)")
+    p.add_argument("name")
+    p.add_argument("tip")
+    p.add_argument("--kind", choices=APPROVAL_KINDS, required=True)
     p = sub.add_parser("run", help="land queued packets")
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--once", action="store_true", help="drain the queue, then exit")
@@ -972,6 +1041,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "submit":
             entry = submit(cfg, args.name, args.owned, args.summary, args.interface, args.policy, args.engine)
             print(f"queued {entry.name}")
+        elif args.command == "approve":
+            print(f"approved {approve(cfg, args.kind, args.name, args.tip)}")
         elif args.command == "run":
             return run(cfg, args.loop, args.interval)
         elif args.json:

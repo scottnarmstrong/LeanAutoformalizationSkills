@@ -52,6 +52,11 @@ class SealBody(unittest.TestCase):
     def test_tactic_block(self): self.no(" by\n  intro x\n  exact A.Provider.foo")
     def test_at_syntax(self): self.no(f" by exact @A.Provider.foo {GOOD}")
     def test_by_arg(self): self.no(" by exact A.Provider.foo by simp")
+    def test_modifiers_on_header_line(self):
+        for head in ("@[simp] theorem foo", "protected theorem foo", "@[simp] protected theorem foo"):
+            prefix = PREFIX.replace("theorem foo", head)
+            self.assertTrue(c.seal_body_ok(prefix, f" by exact A.Provider.foo {GOOD}", EXPORT), head)
+
     def test_comment(self): self.no(f" by exact A.Provider.foo {GOOD} -- note")
 
 

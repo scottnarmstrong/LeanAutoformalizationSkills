@@ -7,10 +7,11 @@
 limits.json:
     {"levels": [{"provers": 22, "max_wait_p90_s": 10, "max_wait_over_run": 0.5, "max_load_per_core": 1.2},
                 {"provers": 18, "max_wait_p90_s": 20, "max_wait_over_run": 0.8, "max_load_per_core": 1.5}],
-     "floor": 14}
+     "floor": 14, "min_compiles": 20}
 
-The first level whose three bounds all hold wins; otherwise `floor`. An unreadable report gives
-`floor` (fail low). Load per core is the 5-minute load average over the core count unless --load
+The first level whose three bounds all hold wins; otherwise `floor`. An unreadable report, or
+one with fewer than `min_compiles` compiles in the window (default 20: gate not installed, log
+not written, nothing measured yet), gives `floor` (fail low). Load per core is the 5-minute load average over the core count unless --load
 is given. Prints one integer. The launcher counts running provers (by exact session prefix, never
 by substring) and refuses to start one at or above this number.
 """
@@ -22,7 +23,7 @@ import sys
 
 def limit(cfg: dict, report: dict | None, load_per_core: float) -> int:
     floor = int(cfg["floor"])
-    if not report:
+    if not report or (report.get("compiles") or 0) < int(cfg.get("min_compiles", 20)):
         return floor
     p90 = report.get("wait_p90_s") or 0.0
     ratio = report.get("wait_over_run") or 0.0

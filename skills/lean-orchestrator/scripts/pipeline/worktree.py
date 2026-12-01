@@ -29,6 +29,7 @@ DEFAULTS = {
     "remote": "origin", "package_dir": "lean", "static_cmd": None, "axiom_cmd": None,
     "hq_cmd": None, "build_threads": 4, "push": False, "non_lean_globs": [],
     "coauthor": "", "protected_globs": [], "lake_cmd": "lake",
+    "approvals_dir": None, "require_review": False,
 }
 LEAN_PROCESSES = {"lake", "lean", "lean.real"}
 
@@ -49,6 +50,10 @@ class Config:
         if unknown or missing:
             raise PipelineError(f"config {path}: unknown keys {unknown}, missing keys {missing}")
         values = {**DEFAULTS, **{k: _expand(v) for k, v in raw.items() if not k.startswith("_")}}
+        if values["approvals_dir"]:
+            if "$" in values["approvals_dir"]:
+                raise PipelineError(f"config {path}: unset environment variable in approvals_dir")
+            values["approvals_dir"] = (path.parent / values["approvals_dir"]).resolve()
         for key in PATH_KEYS:
             if "$" in values[key]:
                 raise PipelineError(f"config {path}: unset environment variable in {key}: {values[key]}")
@@ -101,6 +106,14 @@ def dirty_files(cwd: Path) -> list[str]:
     """Staged, unstaged and untracked (not ignored) paths."""
     out = run_git(cwd, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames").stdout
     return [entry[3:] for entry in out.split("\0") if entry]
+
+
+def ignored_files(cwd: Path) -> list[str]:
+    """Ignored paths outside any `.lake/` directory (build output is not work)."""
+    out = run_git(cwd, "status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all",
+                  "--no-renames").stdout
+    return [e[3:] for e in out.split("\0")
+            if e.startswith("!! ") and ".lake" not in Path(e[3:]).parts]
 
 
 def under(path: str, roots: list[str]) -> bool:
@@ -212,6 +225,10 @@ def cmd_remove(cfg: Config, name: str, force: bool) -> None:
         dirty = dirty_files(path)
         if dirty:
             problems.append(f"{len(dirty)} uncommitted changes, e.g. {dirty[0]}")
+        ignored = ignored_files(path)
+        if ignored:
+            problems.append(f"{len(ignored)} ignored files outside .lake/ (notes, logs, drafts?), "
+                            f"e.g. {ignored[0]}")
         ahead = int(git(cfg.repo, "rev-list", "--count", f"{cfg.branch}..{branch}"))
         if ahead:
             problems.append(f"{ahead} commits not landed on {cfg.branch}")
