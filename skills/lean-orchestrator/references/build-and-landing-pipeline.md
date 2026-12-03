@@ -74,7 +74,9 @@ change under it, and landings must then follow the import order. Refuse these im
 landing: `lean_check.py check` runs the command named in the file `.lean-check-precheck` at the worktree root, with the
 checked file as argument, and refuses the check when it exits 2, showing its output. Install a guard there that maps
 the file to its packet (the running packet whose owned paths contain it) and exits 2 when the file imports a module
-that is neither on the branch nor in that packet's owned paths; it must exit 0 whenever it cannot decide. Keep the
+that is not on the branch, not in that packet's owned paths, and not in the owned paths of a finished packet awaiting
+landing (those files no longer change: importing them only fixes the landing order, while re-proving them would
+duplicate work and names); it must exit 0 whenever it cannot decide. Keep the
 marker out of `git status` (add it to `info/exclude`), and scan the tree for such imports periodically as well, since
 the guard sees a file only when it is checked.
 
