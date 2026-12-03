@@ -983,6 +983,26 @@ def mail_dir(args, root: Path) -> Path:
     return Path(os.path.abspath(args.mail)) if args.mail else root / ".lake" / "lean-check"
 
 
+def precheck(root: Path, file: Path) -> None:
+    """Run the tree's pre-check command, if it has one: the file `.lean-check-precheck` in the worktree root (the parent of the
+    Lake package) names an executable called with the checked file. Exit 2 refuses the check with its output as the reason;
+    anything else lets the check proceed. A shared prover tree uses it to refuse imports of other provers' unlanded files
+    (references/build-and-landing-pipeline.md, "Imports in the shared tree")."""
+    marker = root.parent / ".lean-check-precheck"
+    try:
+        command = marker.read_text(encoding="utf-8").strip() if marker.is_file() else ""
+    except OSError:
+        command = ""
+    if not command:
+        return
+    try:
+        p = subprocess.run([command, str(file)], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    if p.returncode == 2:
+        raise CheckError(p.stdout.strip() or "refused by the tree's pre-check")
+
+
 def run_check(args) -> int:
     started = time.time()
     file = Path(os.path.realpath(args.file))
@@ -992,6 +1012,7 @@ def run_check(args) -> int:
         if not file.is_file():
             raise CheckError(f"no such file: {args.file}")
         root = Path(os.path.realpath(args.root)) if args.root else find_root(file.parent)
+        precheck(root, file)
         request = {"cmd": args.command, "file": str(file),
                    "goals": getattr(args, "goals", None)}
         try:

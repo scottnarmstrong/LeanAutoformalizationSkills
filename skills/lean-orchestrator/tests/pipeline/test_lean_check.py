@@ -581,5 +581,38 @@ class RealLeanTest(Package):
         self.assertTrue(middle.exists())
 
 
+class PrecheckTest(unittest.TestCase):
+    """The tree's pre-check hook (a shared prover tree refuses imports of other provers' unlanded files)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tree = Path(tmp.name)
+        (self.tree / "lean").mkdir()
+        self.file = self.tree / "lean" / "A.lean"
+        self.file.write_text("module\n")
+
+    def hook(self, code: int, text: str) -> None:
+        script = self.tree / "guard.sh"
+        script.write_text(f"#!/bin/sh\necho '{text}'\nexit {code}\n")
+        script.chmod(0o755)
+        (self.tree / ".lean-check-precheck").write_text(str(script) + "\n")
+
+    def test_no_marker_lets_the_check_proceed(self):
+        lc.precheck(self.tree / "lean", self.file)
+
+    def test_exit_two_refuses_with_the_reason(self):
+        self.hook(2, "imports an unlanded module")
+        with self.assertRaises(lc.CheckError) as e:
+            lc.precheck(self.tree / "lean", self.file)
+        self.assertIn("unlanded", str(e.exception))
+
+    def test_other_exits_and_missing_commands_proceed(self):
+        self.hook(1, "a bug in the guard")
+        lc.precheck(self.tree / "lean", self.file)
+        (self.tree / ".lean-check-precheck").write_text(str(self.tree / "missing.sh"))
+        lc.precheck(self.tree / "lean", self.file)
+
+
 if __name__ == "__main__":
     unittest.main()

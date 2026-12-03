@@ -65,6 +65,19 @@ Never kill processes by working directory in the shared tree: that kills
 every prover's processes and the server; a runner kills its own job's process
 tree only.
 
+### Imports in the shared tree
+
+In one tree every prover can see every other prover's unfinished files, and provers import them although the brief
+forbids it: in one campaign six running packets imported another packet's unlanded modules within an hour. Such a
+packet cannot land before the one it imports (the landing check cannot resolve the module), the imported file can
+change under it, and landings must then follow the import order. Refuse these imports when they are made, not at
+landing: `lean_check.py check` runs the command named in the file `.lean-check-precheck` at the worktree root, with the
+checked file as argument, and refuses the check when it exits 2, showing its output. Install a guard there that maps
+the file to its packet (the running packet whose owned paths contain it) and exits 2 when the file imports a module
+that is neither on the branch nor in that packet's owned paths; it must exit 0 whenever it cannot decide. Keep the
+marker out of `git status` (add it to `info/exclude`), and scan the tree for such imports periodically as well, since
+the guard sees a file only when it is checked.
+
 **Worktrees on the built branch** (`worktree.py new|sync|remove`), for the
 shared tree, the landing worktrees, the orchestrator, audits and the
 integrator. A new worktree is cut from the campaign branch and links the
