@@ -57,7 +57,10 @@ status --owned …` with the owned paths of every live packet and act on each
 STRAY path. Lake takes no lock, so two provers building the same module in
 one tree write the same build files at once: after each sync, build the
 landed modules that changed once (one builder; with the shared artifact cache
-this mostly restores them), and let provers build only their own modules.
+this mostly restores them, but only with `LAKE_RESTORE_ARTIFACTS=true`: without
+it Lake reports cached modules up to date and writes no `.olean`, and a check
+or an audit in that tree then finds them missing), and let provers build only
+their own modules.
 Never kill processes by working directory in the shared tree: that kills
 every prover's processes and the server; a runner kills its own job's process
 tree only.
