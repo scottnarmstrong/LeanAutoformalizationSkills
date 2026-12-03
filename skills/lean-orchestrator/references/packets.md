@@ -1,6 +1,6 @@
 # Packets
 
-A packet is one bounded proof job: one prover, one worktree, owned directories,
+A packet is one bounded proof job: one prover, owned directories in the shared prover tree,
 one goal, one handoff. This reference collects what made packets finish rather
 than stop.
 
@@ -119,6 +119,7 @@ A job that stops mid-packet (for example at the account's usage limit) ends
 with a one-line message. Detect it from the exit code and the last lines. Do
 not launch a job that the remaining quota cannot finish. When the quota of the
 account ends, the job waits for the reset or the owner decides. To continue:
-fast-forward the worktree (owned files untouched), append a continuation note
-("the previous run stopped; check the files in your owned directory, keep what
-is right, continue"), and relaunch in the same worktree, at most a few times.
+leave the shared prover tree as it is (`pool.py sync` keeps owned files),
+append a continuation note ("the previous run stopped; check the files in your
+owned directory, keep what is right, continue"), and relaunch in the shared
+tree on the same owned paths, at most a few times.

@@ -99,7 +99,8 @@ patches it, not against a patched copy of this script). It reads --root's source
 the dependency directories it compares, while it runs, so it requires that nothing writes to the
 candidate or its dependencies during the check: no process of the prover alive, so check in a
 quiescent checkout (a fresh checkout of the packet's tip, or a worktree whose job has ended and
-every process of it is gone), never in the prover's own worktree while its job runs. A process
+every process of it is gone), never in a tree a running prover writes (its worktree, or the
+shared prover tree). A process
 that writes there during the check cannot make Lake run its code (Lake reads only the staged
 copy and the accepted directories, the base's own for a compared copy), but it can change the
 `.olean` files and sources read from --root, and a dependency tree while it is being compared. A

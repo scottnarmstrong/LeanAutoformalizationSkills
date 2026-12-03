@@ -182,6 +182,15 @@ class Package(unittest.TestCase):
             code = lc.main([*args, "--root", str(self.root), "--lake", self.lake])
         return code, out.getvalue()
 
+    def background_check(self, path, timeout):
+        """A check in another process (cli() redirects this process's stdout, so not in a thread)."""
+        process = subprocess.Popen(
+            [sys.executable, "-B", str(SCRIPT), "check", str(path), "--root", str(self.root),
+             "--lake", self.lake, "--timeout", str(timeout)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        return process
+
     def check(self, path, *extra, command="check"):
         code, out = self.cli(command, str(path), "--json", *extra)
         return code, json.loads(out)
@@ -321,11 +330,14 @@ class DaemonTests(Package):
     def test_server_and_worker_crashes(self):
         file = self.write("A.lean", "CRASH_ONCE\n")
         self.start()
-        for word in ("CRASH_ONCE", "WORKER_ONCE"):
+        # A dead server is restarted; a crashed file worker only reopens its file, so that one
+        # prover's crash does not restart the server that every prover of the shared tree uses.
+        for word, note in (("CRASH_ONCE", "restarted it and retried"),
+                           ("WORKER_ONCE", "reopened the file and retried")):
             file.write_text(word + "\n")
             code, result = self.check(file)
             self.assertEqual(code, 0, result)
-            self.assertIn("restarted it and retried", result["notes"][0])
+            self.assertIn(note, result["notes"][0])
         file.write_text("CRASH_ALWAYS\n")
         before = self.events().count("serve")
         code, result = self.check(file)
@@ -340,6 +352,49 @@ class DaemonTests(Package):
         second = self.check(file)[1]["notes"]
         self.assertTrue(any("worker had failed" in n or "restarted it and retried" in n
                             for n in first + second), (first, second))
+
+    def test_workers_check_files_at_once(self):
+        # the shared prover tree: one file hangs, another prover's file is still checked
+        hang, fine = self.write("A.lean", "HANG\n"), self.write("B.lean", "fine\n")
+        self.start("--workers", "2", "--max-open", "4")
+        slow = self.background_check(hang, 4)
+        time.sleep(0.5)
+        started = time.time()
+        self.assertEqual(self.check(fine)[0], 0)
+        self.assertLess(time.time() - started, 3.0)     # not queued behind the hanging file
+        self.assertEqual(slow.wait(30), 2)
+
+    def test_second_check_of_a_busy_file_gives_the_worker_back(self):
+        hang, fine = self.write("A.lean", "HANG\n"), self.write("B.lean", "fine\n")
+        os.environ["LEAN_CHECK_BUSY_FILE_WAIT"] = "0.5"
+        self.addCleanup(os.environ.pop, "LEAN_CHECK_BUSY_FILE_WAIT", None)
+        self.start("--workers", "2", "--max-open", "4")
+        first = self.background_check(hang, 6)
+        time.sleep(0.5)
+        started = time.time()
+        code, out = self.cli("check", str(hang), "--timeout", "6")
+        self.assertEqual(code, 2)
+        self.assertIn("still running", out)
+        self.assertLess(time.time() - started, 3.0)       # not held until the first check's deadline
+        self.assertEqual(self.check(fine)[0], 0)            # and the other worker is free
+        first.wait(30)
+
+    def test_worker_crash_at_the_first_check_reopens(self):
+        file = self.write("A.lean", "WORKER_ONCE\n")
+        self.start()
+        code, result = self.check(file)                     # the server starts inside this check
+        self.assertEqual(code, 0, result)
+        self.assertIn("reopened the file and retried", result["notes"][0])
+
+    def test_one_worker_queues(self):
+        hang, fine = self.write("A.lean", "HANG\n"), self.write("B.lean", "fine\n")
+        self.start()                                      # default --workers 1: the old behaviour
+        slow = self.background_check(hang, 3)
+        time.sleep(0.5)
+        started = time.time()
+        self.check(fine)
+        self.assertGreater(time.time() - started, 1.5)
+        slow.wait(30)
 
     def test_timeout_then_recover(self):
         file = self.write("A.lean", "HANG\n")

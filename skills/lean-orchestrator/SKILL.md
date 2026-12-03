@@ -269,14 +269,24 @@ that an independent auditor extends. Follow
 
 ## Build, landing, and machine resources
 
-Many provers need a pipeline, not more build slots. Give each prover a
-worktree of the built campaign branch sharing one Lake artifact cache; check
-single files against a warm Lean server instead of `lake build`; land through
-one queue whose single integrator merges, builds only what changed, runs the
-guards and axiom checks, and publishes. Nobody else writes the branch or
-builds the whole project. Gate compiles machine-wide, measure the slot wait
-and set the number of provers from it; rebuild and replay clean every night
-and before every seal. A landing is fast feedback, not trust: credit rests on
+Many provers need a pipeline, not more build slots. Run every prover in ONE
+shared prover tree of the built campaign branch, each writing only its owned
+paths, all checked by ONE warm Lean server that runs checks concurrently
+(`lean_check.py daemon --workers N`), with one Lake artifact cache. Never give
+each prover its own worktree, Lean server and builds: each server holds a
+private index of the whole import closure (1-1.6 GB on a 14,500-module
+closure), and twenty of them exhausted a 32 GiB per-user memory limit, so
+checks timed out and the machine thrashed. Cut a packet's landing worktree only
+when it lands (`pool.py extract`), and fast-forward the shared tree after
+landings (`pool.py sync`). Land through one queue whose single integrator
+merges, builds only what changed, runs the guards and axiom checks, and
+publishes. Nobody else writes the branch or builds the whole project. Gate
+compiles machine-wide; set the number of provers from the measured slot wait,
+the load AND the memory of the cgroup the provers run in (`memory.current`
+against `memory.high`, and memory pressure), never from the machine's free
+memory. Measure one prover's memory before scaling, and add provers in steps,
+not a batch. Rebuild and replay clean every night and before every seal. A
+landing is fast feedback, not trust: credit rests on
 the clean rebuild in a fresh clone with no shared cache, its kernel replay and
 its axiom scan (the only gate against `sorry`). The replay and the scan read
 the `.olean` files the build wrote: isolating them from the build (another
@@ -292,7 +302,7 @@ of a campaign that landed about 450,000 lines, about 75,000 of them ported,
 in two days) and
 [`references/machine-resources.md`](references/machine-resources.md) (the
 minimal gate [`assets/lean-compile-gate.sh`](assets/lean-compile-gate.sh),
-copy-on-write builds, worker discipline).
+memory limits, copy-on-write builds, worker discipline).
 
 ## Packets, audits, and the project page
 
@@ -342,11 +352,15 @@ the project's own statements are not errata. Follow
 ```text
 Goal: <one bounded result>
 Ownership: <files/ledger region; no other edits>
+Workspace: the shared prover tree; edit only the owned files, never another
+  prover's; run no git commands there; check through the one shared server,
+  never stop it or start another; build only your own modules
 Frozen target: <ID, path, fully qualified export, pinned source/rulings>
 Allowed inputs: <proved graph predecessors and approved external inputs>
 Frozen files: read only; stop if the declaration appears wrong
 Checks: <targeted compile, exact application, axioms, lint/ledger>
-Base and inputs: <branch commit>; <packets that must have landed>
+Base and inputs: <branch commit at launch; the shared tree advances as packets
+  land>; <packets that must have landed>
 Stop condition: <precise obstruction or budget>; an input of the wrong form is
   a lemma to prove, not a stop
 Hard rules: <repository-mandated text verbatim>; when the repository uses Lean

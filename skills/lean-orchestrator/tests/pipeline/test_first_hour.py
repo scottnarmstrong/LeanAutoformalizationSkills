@@ -1,5 +1,5 @@
 """The first hour, end to end on a toy package (core Lean only; skipped without `lake`):
-bootstrap commit with the guard configuration (the checkers installed apart), a worktree, one
+bootstrap commit with the guard configuration (the checkers installed apart), the shared prover tree, one
 packet submitted and landed by the command-line tools; then packets that the static guards
 or the axiom scan must refuse."""
 import json
@@ -70,9 +70,13 @@ class FirstHour(unittest.TestCase):
         return p.returncode, p.stdout + p.stderr
 
     def packet(self, name, path, text):
-        code, out = self.tool("worktree.py", "new", name)
+        """A prover writes its owned file in the shared prover tree; the packet is extracted and submitted."""
+        if not (self.home / "wt" / "pool").exists():
+            code, out = self.tool("pool.py", "new")
+            self.assertEqual(code, 0, out)
+        (self.home / "wt" / "pool" / path).write_text(text)
+        code, out = self.tool("pool.py", "extract", name, "--owned", path)
         self.assertEqual(code, 0, out)
-        (self.home / "wt" / name / path).write_text(text)
         code, out = self.tool("land.py", "submit", name, "--owned", path, "--summary", f"add {path}")
         self.assertEqual(code, 0, out)
 
@@ -89,6 +93,10 @@ class FirstHour(unittest.TestCase):
         shown = subprocess.run(["git", "show", "lean-campaign:lean/Toy/First.lean"], cwd=self.repo,
                                capture_output=True, text=True)
         self.assertIn("Toy.first", shown.stdout)
+        code, out = self.tool("pool.py", "sync")                 # the shared tree takes the landing
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("lean/Toy/First.lean", subprocess.run(
+            ["git", "status", "--porcelain"], cwd=self.home / "wt" / "pool", capture_output=True, text=True).stdout)
         (record,) = [json.loads(x) for x in
                      (self.repo / "lean/ledger/landings.jsonl").read_text().splitlines()]
         self.assertLessEqual({"static", "build", "axioms"}, record["seconds"].keys())

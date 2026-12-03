@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Worker worktrees for a Lean campaign that shares one Lake artifact cache.
+"""Worktrees for a Lean campaign that shares one Lake artifact cache: the shared prover tree (see
+pool.py), landing worktrees, and the orchestrator's, the auditors' and the integrator's.
 
   new NAME [--base REF]    worktree <worktree_root>/NAME on branch work/NAME, with
                            <package_dir>/.lake/packages symlinked to packages_dir.  No build copy.

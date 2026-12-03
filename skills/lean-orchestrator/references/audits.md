@@ -98,7 +98,7 @@ run. The checkers still read the checked tree's sources and `.olean` files
 while they run, so they require that nothing writes to the checked tree or its
 dependencies during the check: check a quiescent checkout (a fresh checkout of
 the packet's tip, or a worktree whose job has ended with every process gone),
-never the prover's own worktree while its job runs. The same review ran code
+never the shared prover tree, which running provers write. The same review ran code
 during `lake build` through a `@[formatter]` declaration the guard accepted;
 the guard now refuses, in `@[…]` and `attribute […]`, every attribute name
 outside an allow-list of plain attributes, but it checks the arguments of an

@@ -19,6 +19,17 @@ that the orchestrator manages.
   everything merged since then. Every helper of a long-unmerged branch
   recompiles that branch's modules. All of this runs in parallel, across
   worktrees.
+- **Every Lean server has a fixed cost, paid per tree.** A language server
+  holds a private reference index of the whole import closure: 1.0–1.6 GB
+  each on a 14,500-module closure. One server per prover multiplies it by the
+  number of provers; one shared prover tree with one concurrent server pays it
+  once (see [`build-and-landing-pipeline.md`](build-and-landing-pipeline.md)).
+- **The limit that bites may be per user, not per machine.** On a shared
+  machine the user's processes often run in a cgroup with `memory.high` (here
+  32 GiB on a 124 GB machine). When it fills, the kernel reclaims the user's
+  page cache first: every `.olean` read goes back to disk, the CPU time goes
+  to the kernel, and every task stalls, while `free` still reports tens of
+  gigabytes available.
 
 ## Measure first
 
@@ -26,6 +37,11 @@ Before acting, count what is running and attribute it:
 
 ```bash
 nproc; cut -d' ' -f1-3 /proc/loadavg; free -g | sed -n 2p
+C=/sys/fs/cgroup/user.slice/user-$(id -u).slice   # or the cgroup the provers run in
+cat $C/memory.high $C/memory.max $C/memory.current # the user's limit, not the machine's
+grep -E '^(anon|file) ' $C/memory.stat             # file near 0: page cache squeezed out
+cat $C/memory.pressure                             # "full avg60" above a few %: stalled
+vmstat 2 3                                         # high sy and bi: re-reading .olean files
 pgrep -x lean | wc -l                       # running compilers
 for p in $(pgrep -x lake); do               # each build: worktree, compiler count
   echo "$(readlink /proc/$p/cwd) $(pgrep -P $p -x lean | wc -l)"
@@ -33,7 +49,17 @@ done | sort
 ```
 
 Count compiles started by other projects or sessions separately. The gate
-below does not limit them, but they use the same cores.
+below does not limit them, but they use the same cores. Attribute memory by
+process kind (`ps -u $USER -o rss=,args=`, then each Lean server's `RssAnon`
+in `/proc/PID/status`): resident sizes count shared `.olean` pages in every
+process that maps them, so only the private part adds up.
+
+The symptoms of a full per-user memory limit, all seen at once on one
+campaign: checks timing out although no compile waits for a slot, the load
+several times the core count, `sy` near 90 % and gigabytes per second of block
+reads in `vmstat`, `file` near zero in `memory.stat`, and `full` pressure
+above 80 %. Stopping the per-prover servers (and moving the provers into one
+shared tree) ended it within a minute.
 
 ## 1. A machine-wide compile gate
 
@@ -41,8 +67,8 @@ For a campaign with many provers, use the logging gate and the measured prover
 count of [`build-and-landing-pipeline.md`](build-and-landing-pipeline.md); a
 private copy of the toolchain (own `lake`, gated `lean`, symlinks for the
 rest) gives a campaign its own gate without touching a shared one. Checks
-through a warm Lean server bypass any gate: bound them by open files and
-memory per worktree. The minimal gate:
+through a warm Lean server bypass any gate: bound them by the open files and
+the private memory of the one shared server. The minimal gate:
 
 Limit the total number of compiles, not the number per agent. The bundled
 [`../assets/lean-compile-gate.sh`](../assets/lean-compile-gate.sh) replaces
