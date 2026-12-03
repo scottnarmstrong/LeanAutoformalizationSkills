@@ -51,3 +51,12 @@ first minute.
   the generator reads, not in generated tables.
 - The generator rewrites only between markers and can report "nothing but the
   time would change" so that the timer does not create empty commits.
+- A meter computed from a node map is only as current as the map. Regenerating
+  the page on a timer does not refresh the map, so the meter looks current
+  while audited work goes uncounted. In one campaign the map stood still for
+  over an hour while eleven audit reports passed, and the author had to point
+  out the stale meter more than once. So: the meter line states when its credit
+  was last recorded and how many audit reports were committed since; a map pass
+  runs after each audit, not after a batch; and the orchestrator's waiter
+  raises an alarm when an audit report is 30 minutes old and no pass has taken
+  it in.
